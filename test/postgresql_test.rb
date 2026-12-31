@@ -796,6 +796,41 @@ class PostgreSQLTest < Minitest::Test
     end
   end
 
+  def test_setup_before_runs_before_replacement_cleanup_and_after_setup_and_retries_on_failure
+    register_linked
+    primary = database("development")
+    create(primary, token: "stale")
+
+    remove_linked
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    write_app(@linked)
+    write_config(@linked,
+      "name" => @app,
+      "setup" => { "before" => [ "bin/ensure-services" ], "provision" => true },
+      "database" => { "prune" => true })
+    before_script = File.join(@linked, "bin/ensure-services")
+    File.write(before_script, <<~RUBY)
+      #!#{RbConfig.ruby}
+      File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "before" }
+      if ENV["BEFORE_FAIL"] == "1"
+        warn "external service unavailable"
+        exit 1
+      end
+    RUBY
+    FileUtils.chmod(0o755, before_script)
+
+    assert_failure(/external service unavailable.*bin\/ensure-services failed/m,
+      @linked, "hook", env: { "BEFORE_FAIL" => "1", "CALLBACK" => "target", "PROVISION" => "yes" })
+    assert_equal [ "before" ], File.readlines(@events, chomp: true)
+    assert_includes names, primary
+    refute File.exist?(@store.setup_marker_path)
+
+    run_ok(@linked, "hook", env: { "CALLBACK" => "target", "PROVISION" => "yes" })
+    assert File.exist?(@store.setup_marker_path)
+    scope = database("development")
+    assert_equal [ "before", "before", "#{scope} #{scope}", "setup", "provision #{scope}" ], File.readlines(@events, chomp: true)
+  end
+
   private
     def assert_failure(pattern, ...)
       output, status = run_app(...)

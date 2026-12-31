@@ -197,7 +197,9 @@ module Railtree
     end
 
     def run_command(variables, *arguments, out:)
-      system(variables.merge(Env::MANAGEMENT => "1"), *arguments, out:) || raise(Error, "#{arguments.join(" ")} failed")
+      executable, *rest = arguments
+      system(variables.merge(Env::MANAGEMENT => "1"), [ executable, executable ], *rest, out:) ||
+        raise(Error, "#{arguments.join(" ")} failed")
     end
 
     def run_cleanup(action, dry_run: false, force: false, out: nil)

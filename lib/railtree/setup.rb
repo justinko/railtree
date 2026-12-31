@@ -69,21 +69,36 @@ module Railtree
       end
 
       def claim_or_reclaim!(reset:, out:)
-        workspace.registry.claim!
-        nil
-      rescue Registry::Replacement
-        unless workspace.linked_development? && workspace.config.database.prune? && workspace.registry.registered_server?
-          raise
+        replacement = false
+        begin
+          workspace.registry.claim!
+        rescue Registry::Replacement
+          unless workspace.linked_development? && workspace.config.database.prune? && workspace.registry.registered_server?
+            raise
+          end
+          # Only the reset task can validate and stage the exact copy before it
+          # runs verified replacement cleanup. Never pass this grant to bin/setup.
+          if reset && workspace.config.database.copy?
+            raise unless workspace.store.missing?(workspace.marker_path)
+            run_before_setup(out:)
+            return workspace.worktree.identity
+          end
+          replacement = true
         end
-        # Only the reset task can validate and stage the exact copy before it
-        # runs verified replacement cleanup. Never pass this grant to bin/setup.
-        if reset && workspace.config.database.copy?
-          raise unless workspace.store.missing?(workspace.marker_path)
-          return workspace.worktree.identity
-        end
+
+        run_before_setup(out:)
+        return nil unless replacement
+
         workspace.run_cleanup("prepare", out:)
         workspace.registry.claim!
         nil
+      end
+
+      def run_before_setup(out:)
+        return unless workspace.development? && workspace.config.setup.before
+
+        FileUtils.rm_f(workspace.marker_path) if workspace.linked_development?
+        workspace.run_command({}, *workspace.config.setup.before, out:)
       end
 
       def needs_agent_setup?
