@@ -76,29 +76,28 @@ module Railtree
           unless workspace.linked_development? && workspace.config.database.prune? && workspace.registry.registered_server?
             raise
           end
-          # Only the reset task can validate and stage the exact copy before it
-          # runs verified replacement cleanup. Never pass this grant to bin/setup.
-          if reset && workspace.config.database.copy?
-            raise unless workspace.store.missing?(workspace.marker_path)
-            run_before_setup(out:)
-            return workspace.worktree.identity
-          end
+          # An existing marker prevents Registry from verifying a replacement.
+          raise unless workspace.store.missing?(workspace.marker_path)
           replacement = true
         end
 
-        run_before_setup(out:)
-        return nil unless replacement
+        run_before_setup(out:, replacement:)
+        return unless replacement
+
+        # Only the reset task can validate and stage the exact copy before it
+        # runs verified replacement cleanup. Never pass this grant to bin/setup.
+        return workspace.worktree.identity if reset && workspace.config.database.copy?
 
         workspace.run_cleanup("prepare", out:)
         workspace.registry.claim!
         nil
       end
 
-      def run_before_setup(out:)
+      def run_before_setup(out:, replacement:)
         return unless workspace.development? && workspace.config.setup.before
 
-        FileUtils.rm_f(workspace.marker_path) if workspace.linked_development?
-        workspace.run_command({}, *workspace.config.setup.before, out:)
+        FileUtils.rm_f(workspace.marker_path) if workspace.linked_development? && !replacement
+        workspace.run_command({}, *workspace.config.setup.before, out:, literal: true)
       end
 
       def needs_agent_setup?
@@ -118,7 +117,7 @@ module Railtree
           test_environment.merge!(workspace.copy_environment)
         end
 
-        FileUtils.rm_f(workspace.marker_path) if workspace.linked_development? && config.setup.provision?
+        FileUtils.rm_f(workspace.marker_path) if workspace.linked_development? && config.setup.provision? && !reclaim
 
         if config.setup.command
           prepare_custom(setup_environment, out:)

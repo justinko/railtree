@@ -151,6 +151,15 @@ class SetupTest < Minitest::Test
     assert_includes output, '["two words"]'
   end
 
+  def test_single_string_setup_command_preserves_embedded_arguments
+    prepare(@linked, "setup" => { "command" => [ "bin/setup --skip-server" ] }, "server" => { "portless" => false })
+
+    output, status = run_script(@linked, "worktree", "setup")
+
+    assert status.success?, output
+    assert_equal [ "setup --skip-server" ], calls(@linked)
+  end
+
   def test_disabling_database_isolation_never_forwards_reset_or_runs_implicit_database_setup
     prepare(@linked, "database" => false, "server" => { "portless" => false })
     output, status = run_script(@linked, "worktree", "reset")
@@ -621,7 +630,7 @@ class SetupTest < Minitest::Test
     assert_equal [ "ensure-services" ], calls(@linked)
   end
 
-  def test_setup_before_respects_agent_hook_routing_skip_and_checkout_locking
+  def test_setup_before_respects_agent_hook_routing_and_skip
     prepare(@main, "setup" => { "before" => [ "bin/ensure-services" ] })
     script(@main, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
     output, status = run_script(@main, "worktree", "hook")
@@ -649,30 +658,14 @@ class SetupTest < Minitest::Test
     assert status.success?
     assert_empty stdout
     assert_empty calls(@linked)
+  end
 
-    # Concurrent hooks share the checkout lock so setup.before only runs once.
-    store = Railtree::StateStore.new(Railtree::GitWorktree.new(@linked), Railtree::Config.load(@linked))
-    FileUtils.rm_f(store.setup_marker_path)
-    started = File.join(@directory, "before-started")
-    release = File.join(@directory, "before-release")
-    script(@linked, "ensure-services", <<~RUBY)
-      File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }
-      File.write(#{started.inspect}, "1")
-      sleep 0.05 until File.exist?(#{release.inspect})
-    RUBY
-    first = Thread.new { run_script_split(@linked, "worktree", "hook") }
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
-    sleep 0.02 until File.exist?(started) || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-    assert File.exist?(started), "first hook did not reach setup.before"
-    second = Thread.new { run_script_split(@linked, "worktree", "hook") }
-    sleep 0.1
-    File.write(release, "1")
-    _, first_err, first_status = first.value
-    second_out, second_err, second_status = second.value
-    assert first_status.success?, first_err
-    assert second_status.success?, second_err
-    assert_empty second_out
-    assert_equal 1, calls(@linked).count("ensure-services")
+  def test_concurrent_hooks_run_setup_before_once_with_database_isolation
+    assert_concurrent_hooks_run_setup_before_once(database: true)
+  end
+
+  def test_concurrent_hooks_run_setup_before_once_without_database_isolation
+    assert_concurrent_hooks_run_setup_before_once(database: false)
   end
 
   def test_setup_before_failure_stops_immediately_preserves_output_and_allows_retry
@@ -773,6 +766,23 @@ class SetupTest < Minitest::Test
   end
 
   private
+    def assert_concurrent_hooks_run_setup_before_once(database:)
+      prepare(@linked, "database" => database, "setup" => { "before" => [ "bin/ensure-services" ] })
+      store = Railtree::StateStore.new(Railtree::GitWorktree.new(@linked), "app")
+      script(@linked, "ensure-services", <<~RUBY)
+        File.open(#{store.setup_lock_path.inspect}, "a") do |lock|
+          abort "setup.before ran without the checkout lock" if lock.flock(File::LOCK_EX | File::LOCK_NB)
+        end
+        File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }
+      RUBY
+
+      results = Array.new(2) { Thread.new { run_script_split(@linked, "worktree", "hook") } }.map(&:value)
+
+      results.each { |_stdout, stderr, status| assert status.success?, stderr }
+      assert_equal 1, results.count { |stdout, _stderr, _status| stdout.empty? }
+      assert_equal 1, calls(@linked).count("ensure-services")
+    end
+
     def prepare_config(path, settings = {})
       defaults = { "name" => "app", "server" => { "portless" => true } }
       File.write(File.join(path, "config/railtree.yml"), defaults.merge(settings).to_yaml)
