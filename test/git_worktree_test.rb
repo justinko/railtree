@@ -151,7 +151,7 @@ class GitWorktreeTest < Minitest::Test
     end
   end
 
-  def test_slug_and_database_token_helpers_keep_full_slug_and_avoid_trailing_separators
+  def test_slug_keeps_full_name_and_avoids_trailing_separators
     path = File.join(@directory, "checkout-redesign")
     hash = GitWorktree.hash_for(path)
 
@@ -160,8 +160,6 @@ class GitWorktreeTest < Minitest::Test
     assert_equal "checkout", GitWorktree.slug_for(path, max_length: 9)
     assert_equal "checkout_r", GitWorktree.slug_for(path, max_length: 10)
     assert_equal "checkout_#{hash}", GitWorktree.identity_for(path)
-    assert_equal "checkout_redesign_#{hash}", GitWorktree.database_token_for(path, max_slug: 37)
-    assert_equal "c_#{hash}", GitWorktree.database_token_for(path, max_slug: 0)
 
     non_ascii = File.join(@directory, "雪 !")
     assert_equal "worktree", GitWorktree.slug_for(non_ascii)

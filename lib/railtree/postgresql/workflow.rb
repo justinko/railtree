@@ -13,7 +13,7 @@ module Railtree
       end
 
       def track_setup(task)
-        Cleaner.new(Railtree.identity, roles: development_roles, path: Railtree.current.root).track_setup(task)
+        Cleaner.new(Railtree.identity, roles: development_roles).track_setup(task)
       end
 
       # Single-boot pre-setup used before bin/setup --skip-server (combines
@@ -41,7 +41,7 @@ module Railtree
         task = Rake::Task[task_name]
         db = Railtree.config.database
         if db.prune? || db.copy?
-          cleaner = Cleaner.new(Railtree.identity, roles: development_roles, path: Railtree.current.root)
+          cleaner = Cleaner.new(Railtree.identity, roles: development_roles)
           before = cleaner.prepare_metadata_tracking
         end
         task.invoke
@@ -107,7 +107,8 @@ module Railtree
             raise Error, "No recorded PostgreSQL server for #{identity}. Cannot verify whether its databases are already absent. " \
               "Run bin/worktree setup with database.prune enabled in the original checkout, or review the orphan manually if it is gone."
           end
-          cleaner = Cleaner.new(identity, roles: entry.fetch("databases"), server: entry.fetch("server"), path:)
+          cleaner = Cleaner.new(identity, roles: entry.fetch("databases"), server: entry.fetch("server"),
+            path:, scheme: DatabaseNames.scheme(entry))
           cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), dry_run:, force:, allow_force_hint: allow_force, &verify)
         end
       end
@@ -124,7 +125,8 @@ module Railtree
         store = StateStore.new(Railtree.current, Railtree.config)
         FileUtils.rm_f(store.setup_marker_path)
         Registry.new(Railtree.current, Railtree.config).reset do |entry, verify|
-          cleaner = Cleaner.new(Railtree.identity, roles:, server: entry["server"], path: Railtree.current.root)
+          cleaner = Cleaner.new(Railtree.identity, roles:, server: entry["server"],
+            path: Railtree.current.root, scheme: DatabaseNames.scheme(entry))
           cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), reset: true, &verify)
         end
       end

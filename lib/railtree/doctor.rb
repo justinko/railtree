@@ -128,8 +128,8 @@ module Railtree
         if db.adapter == "sqlite3"
           DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current)
         else
-          hash = GitWorktree.hash_for(Railtree.current.root)
-          db.database.to_s.match?(/_[a-z0-9_]+_#{hash}_#{Regexp.escape(db.env_name)}(?:\z|_)/)
+          limit = db.adapter == "postgresql" ? 63 : 64
+          Railtree.config.database_names(Railtree.current).isolated?(db.database.to_s, db.env_name, limit:)
         end
       end
 

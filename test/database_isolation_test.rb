@@ -8,7 +8,6 @@ class DatabaseIsolationTest < Minitest::Test
   def setup
     super
     @tree = Railtree::GitWorktree.new(@linked)
-    @identity = @tree.identity
     @config = Railtree::Config.new("name" => "shop")
     @isolation = Railtree::DatabaseIsolation.new(@config, @tree)
     @env = ENV.to_h.select { |key, _| key.end_with?("DATABASE_URL") }
@@ -21,8 +20,9 @@ class DatabaseIsolationTest < Minitest::Test
   end
 
   def test_adapts_server_names_once_and_preserves_replicas_and_production
-    hash = Railtree::GitWorktree.hash_for(@tree.root)
-    token = "feature_worktree_#{hash}"
+    token = "feature_worktree_#{database_hash(@tree.root)}"
+    jobs = "feature_worktree_#{database_hash(@tree.root, "jobs")}"
+    analytics = "feature_worktree_#{database_hash(@tree.root, "analytics")}"
     %w[postgresql mysql2 trilogy].each do |adapter|
       base = { "adapter" => adapter, "database" => "shop_development", "pool" => 8 }
       original = {
@@ -44,11 +44,12 @@ class DatabaseIsolationTest < Minitest::Test
       assert_equal "shop_#{token}_development", dev["primary"]["database"]
       assert_equal dev["primary"]["database"], dev["reader"]["database"]
       assert_equal 8, dev["primary"]["pool"]
-      assert_equal "jobs_#{token}_development", dev["queue"]["database"]
+      assert_equal "jobs_#{jobs}_development", dev["queue"]["database"]
       # Non-conventional names ending in _development insert worktree token before _development instead of duplicating it.
-      assert_equal "analytics_#{token}_development", dev["analytics"]["database"]
-      assert_equal "jobs_#{token}_test", isolated["test"]["primary"]["database"]
-      assert_equal "analytics_#{token}_test", isolated["test"]["analytics"]["database"]
+      assert_equal "analytics_#{analytics}_development", dev["analytics"]["database"]
+      assert_equal "jobs_#{jobs}_test", isolated["test"]["primary"]["database"]
+      assert_equal "analytics_#{analytics}_test", isolated["test"]["analytics"]["database"]
+      assert_equal isolated, @isolation.apply(isolated)
       assert_equal original["development"]["cache"], dev["cache"]
       assert_equal original["production"], isolated["production"]
       assert_equal "shop_development", base["database"]
@@ -75,17 +76,17 @@ class DatabaseIsolationTest < Minitest::Test
     }
     redesign_dbs = Railtree::DatabaseIsolation.new(@config, redesign_tree).apply(raw)
     refunds_dbs = Railtree::DatabaseIsolation.new(@config, refunds_tree).apply(raw)
-    assert_equal "shop_checkout_redesign_#{Railtree::GitWorktree.hash_for(redesign)}_development",
+    assert_equal "shop_checkout_redesign_#{database_hash(redesign)}_development",
       redesign_dbs.dig("development", "primary", "database")
-    assert_equal "shop_checkout_redesign_#{Railtree::GitWorktree.hash_for(redesign)}_development_queue",
+    assert_equal "shop_checkout_redesign_#{database_hash(redesign)}_development_queue",
       redesign_dbs.dig("development", "queue", "database")
-    assert_equal "shop_checkout_redesign_#{Railtree::GitWorktree.hash_for(redesign)}_test",
+    assert_equal "shop_checkout_redesign_#{database_hash(redesign)}_test",
       redesign_dbs.dig("test", "database")
-    assert_equal "shop_checkout_refunds_#{Railtree::GitWorktree.hash_for(refunds)}_development",
+    assert_equal "shop_checkout_refunds_#{database_hash(refunds)}_development",
       refunds_dbs.dig("development", "primary", "database")
 
     long_tree = Railtree::GitWorktree.new(long_dir)
-    long_hash = Railtree::GitWorktree.hash_for(long_dir)
+    long_hash = database_hash(long_dir)
     { "postgresql" => 63, "mysql2" => 64, "trilogy" => 64 }.each do |adapter, limit|
       adapter_raw = {
         "development" => {
@@ -94,7 +95,12 @@ class DatabaseIsolationTest < Minitest::Test
         },
         "test" => { "adapter" => adapter, "database" => "shop_test" }
       }
-      isolated = Railtree::DatabaseIsolation.new(@config, long_tree).apply(adapter_raw)
+      isolation = Railtree::DatabaseIsolation.new(@config, long_tree)
+      isolated = isolation.apply(adapter_raw)
+      assert_equal isolated, isolation.apply(isolated)
+      helper = @config.database_name("development", "queue", worktree: long_tree)
+      adapter_raw["development"]["queue"]["database"] = helper
+      assert_equal helper, isolation.apply(adapter_raw).dig("development", "queue", "database")
       dev_primary = isolated.dig("development", "primary", "database")
       dev_queue = isolated.dig("development", "queue", "database")
       test_primary = isolated.dig("test", "database")
@@ -112,6 +118,39 @@ class DatabaseIsolationTest < Minitest::Test
     end
   end
 
+  def test_truncated_slugs_distinguish_monorepo_apps_on_both_naming_paths
+    path = File.join(@directory, "checkout-checkout-button")
+    git(@main, "worktree", "add", "--quiet", "--detach", path)
+    tree = Railtree::GitWorktree.new(path)
+    %w[postgresql mysql2 trilogy].each do |adapter|
+      names = %w[shop shop_checkout].map do |app|
+        config = Railtree::Config.new("name" => app)
+        role = "analytics_reporting"
+        source = { "adapter" => adapter, "database" => "#{app}_development_#{role}" }
+        isolation = Railtree::DatabaseIsolation.new(config, tree)
+        isolated = isolation.apply("development" => { role => source })
+        assert_equal isolated, isolation.apply(isolated)
+        name = isolated.dig("development", role, "database")
+        assert_equal config.database_name("development", role, worktree: tree, limit: adapter == "postgresql" ? 63 : 64), name
+        name
+      end
+      refute_equal(*names)
+    end
+  end
+
+  def test_only_accepts_an_exact_checkout_slug_with_the_right_hash_and_budget
+    %w[postgresql mysql2 trilogy].each do |adapter|
+      name = @config.database_name("development", worktree: @tree)
+      [ "other", "f" ].each do |slug|
+        source = name.sub("feature_worktree", slug)
+        raw = { "development" => { "adapter" => adapter, "database" => source } }
+        isolated = @isolation.apply(raw)
+        refute_equal source, isolated.dig("development", "database")
+        assert_equal isolated, @isolation.apply(isolated)
+      end
+    end
+  end
+
   def test_distinct_names_cannot_collapse_onto_one_worktree_database
     %w[postgresql mysql2 trilogy].each do |adapter|
       writer = { "adapter" => adapter, "database" => "shop_development" }
@@ -125,8 +164,7 @@ class DatabaseIsolationTest < Minitest::Test
   end
 
   def test_reserves_space_for_parallel_worker_suffixes_only_in_test
-    hash = Railtree::GitWorktree.hash_for(@tree.root)
-    min_token = "f_#{hash}"
+    min_token = "f_12345678"
     { "postgresql" => 63, "mysql2" => 64, "trilogy" => 64 }.each do |adapter, limit|
       suffix = "_999999"
       base = "x" * (limit - suffix.bytesize - "_#{min_token}_test".bytesize)
@@ -163,4 +201,9 @@ class DatabaseIsolationTest < Minitest::Test
       @isolation.apply("test" => { "adapter" => "sqlite3", "database" => "storage/test.sqlite3" })
     end
   end
+
+  private
+    def database_hash(path, base = "shop")
+      Digest::SHA256.hexdigest([ path, "shop", base ].join("\0"))[0, 8]
+    end
 end

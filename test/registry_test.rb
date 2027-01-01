@@ -58,6 +58,7 @@ class RegistryTest < Minitest::Test
     @linked_registry.candidates("prepare")
     @linked_registry.record_setup("123456", %w[queue cable])
     original = entries.fetch(@linked)
+    assert_equal "directory", original.fetch("database_naming")
 
     2.times do
       @linked_registry.cleanup("archive") { |entry| assert_equal original, entry }
@@ -68,6 +69,29 @@ class RegistryTest < Minitest::Test
     git(@main, "worktree", "remove", @linked)
     @registry.cleanup("prune") { |entry| assert_equal original, entry }
     assert_empty entries
+  end
+
+  def test_refuses_unknown_or_inconsistent_database_naming_before_cleanup
+    @linked_registry.claim!
+    @linked_registry.record_setup("123456", %w[queue cable])
+    data = JSON.parse(File.read(@file))
+    [ "unknown", "compact" ].each do |scheme|
+      data["worktrees"][@linked]["database_naming"] = scheme
+      @store.write_json(@file, data)
+      assert_raises(Railtree::Error) { @linked_registry.claim!(inspect_only: true) }
+      assert_raises(Railtree::Error) { @linked_registry.cleanup("prepare") { flunk } }
+      assert_equal data.fetch("worktrees"), entries
+    end
+  end
+
+  def test_marker_only_checkout_keeps_compact_names_without_pruning
+    @store.touch(@store.setup_marker_path)
+    expected = "bookmarket_#{@tree.identity}_test"
+    assert_equal expected, @config.database_name("test", worktree: @tree)
+    @linked_registry.claim!
+    File.unlink(@store.setup_marker_path)
+    assert_equal expected, @config.database_name("test", worktree: @tree)
+    assert_equal "compact", entries.fetch(@linked).fetch("database_naming")
   end
 
   def test_prune_dry_run_verifies_orphans_without_mutating_registry
@@ -111,7 +135,7 @@ class RegistryTest < Minitest::Test
 
     @linked_registry.protect_primary_clone("123456")
     # Simulate crash after registry write but before checkout.json write.
-    @store.write_json(state_path, { "version" => Railtree::Registry::SCHEMA_VERSION, "instance" => uuid, "primary_clone" => false })
+    @store.write_json(state_path, JSON.parse(File.read(state_path)).merge("primary_clone" => false))
     assert_empty @linked_registry.candidates("prepare")
     @linked_registry.protect_primary_clone("123456")
     @linked_registry.record_setup("123456", [ "cable" ])

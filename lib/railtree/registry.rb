@@ -60,7 +60,7 @@ module Railtree
           save(entries)
         end
         unless checkout["primary_clone"]
-          write_checkout_state(@tree, checkout.fetch("instance"), primary_clone: true)
+          write_checkout_state(@tree, checkout.fetch("instance"), primary_clone: true, scheme: DatabaseNames.scheme(checkout))
         end
       end
     end
@@ -109,6 +109,7 @@ module Railtree
 
         updated = entry.merge(
           "managed" => true,
+          "database_naming" => DatabaseNames.scheme(entry),
           "server" => server,
           "databases" => entry.fetch("databases", []) | roles
         )
@@ -138,7 +139,7 @@ module Railtree
     end
 
     # Registers live checkouts (unless dry_run), verifies each candidate, yields
-    # (entry, verify), and updates registry state on verified completion.
+    # (entry, verify, path), and updates registry state on verified completion.
     def cleanup(action, dry_run: false)
       with_candidates(action, dry_run:) do |entries, live, targets|
         failed = false
@@ -201,12 +202,15 @@ module Railtree
         elsif entry && entry["instance"] != state&.fetch("instance")
           raise Replacement, "Previous checkout owns these databases. Run bin/worktree setup for verified cleanup " \
             "or review the databases before bin/worktree adopt #{@tree.identity}."
+        elsif entry && DatabaseNames.scheme(state) != DatabaseNames.scheme(entry)
+          raise Error, "Database naming scheme changed for #{@root}"
         end
         return !entry.nil? if inspect_only
 
         instance = state ? state.fetch("instance") : SecureRandom.uuid
         copied = [ state, entry ].compact.any? { |record| Registry.primary_clone?(record) }
-        write_checkout_state(@tree, instance, primary_clone: copied) if adopt || !state
+        scheme = entry ? DatabaseNames.scheme(entry) : @store.database_naming
+        write_checkout_state(@tree, instance, primary_clone: copied, scheme:) if adopt || !state
 
         updated = if entry
           adopt ? entry.merge("instance" => instance, "primary_clone" => copied) : entry
@@ -214,6 +218,7 @@ module Railtree
           {
             "instance" => instance,
             "identity" => @tree.identity,
+            "database_naming" => scheme,
             "primary_clone" => copied,
             "managed" => false
           }
@@ -248,7 +253,7 @@ module Railtree
       def clear_clone_protection(entries, entry)
         return unless Registry.primary_clone?(entry)
 
-        write_checkout_state(@tree, entry.fetch("instance"), primary_clone: false)
+        write_checkout_state(@tree, entry.fetch("instance"), primary_clone: false, scheme: DatabaseNames.scheme(entry))
         if entries.key?(@root)
           entry["primary_clone"] = false
           save(entries)
@@ -263,7 +268,11 @@ module Railtree
       end
 
       def same_checkout?(entry, checkout)
-        checkout && entry["identity"] == checkout["identity"] && entry["instance"] == checkout["instance"]
+        return false unless checkout && entry["identity"] == checkout["identity"] && entry["instance"] == checkout["instance"]
+        if DatabaseNames.scheme(entry) != DatabaseNames.scheme(checkout)
+          raise Error, "Database naming scheme changed for #{entry["identity"]}"
+        end
+        true
       end
 
       def read_checkout_state(path, root_path)
@@ -275,10 +284,11 @@ module Railtree
         data
       end
 
-      def write_checkout_state(tree, instance, primary_clone:)
+      def write_checkout_state(tree, instance, primary_clone:, scheme:)
         @store.write_json(@store.checkout_state_path(tree), {
           "version" => SCHEMA_VERSION,
           "instance" => instance,
+          "database_naming" => scheme,
           "primary_clone" => primary_clone
         })
       end
@@ -336,6 +346,7 @@ module Railtree
       end
 
       def valid_database_settings?(entry)
+        DatabaseNames.scheme(entry)
         return true unless entry.key?("server") || entry.key?("databases")
 
         entry["server"].is_a?(String) && entry["server"].match?(/\A\d+\z/) &&
@@ -367,7 +378,7 @@ module Railtree
           state_path = @store.checkout_state_path(tree)
           if @store.missing?(state_path)
             if register
-              write_checkout_state(tree, SecureRandom.uuid, primary_clone: false)
+              write_checkout_state(tree, SecureRandom.uuid, primary_clone: false, scheme: @store.database_naming(tree))
             elsif allow_unregistered
               next
             end
@@ -376,6 +387,7 @@ module Railtree
           live[path] = {
             "instance" => state.fetch("instance"),
             "identity" => tree.identity,
+            "database_naming" => DatabaseNames.scheme(state),
             "primary_clone" => state.fetch("primary_clone")
           }
         end

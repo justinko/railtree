@@ -157,7 +157,7 @@ No edits to a standard Rails database configuration are required.
 | Configuration | Behavior |
 | --- | --- |
 | SQLite | Keeps local paths such as `storage/development.sqlite3` and in-memory databases. Rejects files outside this checkout. |
-| PostgreSQL, MySQL (mysql2 or Trilogy) | Inserts the worktree directory slug and 8-character path hash into each database name, keeping the full directory name when it fits and shortening it only to stay within the adapter's byte limit. For example, for a `checkout-redesign` worktree, `shop_development` becomes `shop_checkout_redesign_2d40d477_development` and `analytics_development` becomes `analytics_checkout_redesign_2d40d477_development`. |
+| PostgreSQL, MySQL (mysql2 or Trilogy) | Adds the worktree directory slug and an 8-character hash. For example, in a `checkout-redesign` worktree, `shop_development` becomes `shop_checkout_redesign_2d40d477_development` and `analytics_development` becomes `analytics_checkout_redesign_b6c15fe0_development`. |
 | Multiple databases | Replicas naming the same database follow their writer. Boot stops if different source names map to one worktree database. |
 | External database | To share an unmanaged connection, set `database_tasks: false` on it and list its role under `database.external`. The app can still write to it. |
 | No Active Record | The generator sets `database: false` and Railtree skips its database tasks. |
@@ -172,7 +172,13 @@ Railtree reserves seven bytes for parallel test worker suffixes such as `_999999
 The isolated test name can use up to 56 bytes on PostgreSQL and 57 on MySQL.
 Development names retain the full 63 and 64 bytes respectively. Each database name
 keeps the full sanitized directory slug when it fits within its byte limit and
-shortens the slug only as needed.
+shortens the slug only as needed. The hash includes the checkout path, app name
+and database base name so apps in a monorepo stay distinct even when slugs
+are shortened.
+
+Existing checkouts keep their compact database names across upgrades, including
+when you rerun setup. New checkouts use the longer directory names. Archive and
+prune use the naming scheme recorded for each checkout.
 
 `Railtree.database("development")` and `Railtree.database("development", "queue")`
 return conventional database names (using PostgreSQL's 63-byte limit). Use the actual Active Record connection

@@ -13,23 +13,26 @@ module Railtree
           .map(&:name) - [ "primary" ]
       end
 
-      def initialize(identity, config = Railtree.config, roles: nil, server: nil, path: nil)
+      def initialize(identity, config = Railtree.config, roles: nil, server: nil, path: nil, scheme: DatabaseNames::DIRECTORY)
         DatabaseUrls.require_isolation!
         raise Error, "Invalid worktree identity" unless /\A[a-z0-9_]{1,8}_[0-9a-f]{8}\z/.match?(identity)
-        if path.nil? && defined?(Rails) && Rails.respond_to?(:root) && Rails.root && Railtree.identity == identity
-          path = Railtree.current&.root
-        end
-        if path && GitWorktree.identity_for(path) != identity
-          raise Error, "Worktree path does not match identity"
+        # Cleanup uses the registration even when a replacement checkout
+        # already has a different naming scheme at the same path.
+        names = if path
+          raise Error, "Worktree path does not match identity" unless GitWorktree.identity_for(path) == identity
+          DatabaseNames.new(path, config.name, scheme:)
+        else
+          raise Error, "Worktree identity does not match current checkout" unless Railtree.identity == identity
+          config.database_names(Railtree.current)
         end
 
         @config = config
         @target = Target.new(config.name, identity, "development")
         @server = server
         roles ||= self.class.development_roles(config)
-        @primary = config.database_name("development", identity:, path:)
-        @development = [ @primary ] + roles.map { |role| config.database_name("development", role, identity:, path:) }
-        @test = config.database_name("test", identity:, path:)
+        @primary = names.build("development")
+        @development = [ @primary ] + (roles - [ "primary" ]).map { |role| names.build("development", role) }
+        @test = names.build("test")
         unless (@development + [ @test ]).all? { |name| name.match?(/\A[a-z0-9_]+\z/) && name.bytesize <= 63 }
           raise Error, "Invalid or overlong PostgreSQL database name"
         end

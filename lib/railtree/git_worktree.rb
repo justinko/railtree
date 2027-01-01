@@ -37,10 +37,6 @@ module Railtree
       "#{slug_for(path, max_length: 8)}_#{hash_for(path)}"
     end
 
-    def self.database_token_for(path, max_slug:)
-      "#{slug_for(path, max_length: [ max_slug, 1 ].max)}_#{hash_for(path)}"
-    end
-
     def identity = self.class.identity_for(root)
 
     def git_dir

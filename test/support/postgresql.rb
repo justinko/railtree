@@ -71,16 +71,14 @@ module PostgreSQL
   end
 
   def database(suffix, tree = @tree)
+    raise ArgumentError, "Specify a database environment" if suffix.empty?
     return [ @app, suffix ].join("_") unless tree
-    if (match = /\A(development|test)(?:_(.+))?\z/.match(suffix))
-      env, rest = match[1], match[2]
-      if env == "test" && rest
-        "#{config.database_name("test", worktree: tree)}_#{rest}"
-      else
-        config.database_name(env, rest, worktree: tree)
-      end
+
+    env, rest = suffix.split("_", 2)
+    if env == "test" && rest
+      "#{config.database_name("test", worktree: tree)}_#{rest}"
     else
-      [ @app, tree.identity, suffix ].join("_")
+      config.database_name(env, rest, worktree: tree)
     end
   end
 

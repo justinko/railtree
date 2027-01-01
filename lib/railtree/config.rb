@@ -1,6 +1,7 @@
 require "digest"
 require "pathname"
 require "yaml"
+require_relative "database_names"
 
 module Railtree
   # Settings shared by bin/worktree and the Railtie. Plain YAML so setup and
@@ -24,8 +25,6 @@ module Railtree
     DEFAULT_CACHE_SIZE = 3
     MAX_CACHE_SIZE = 10
     DURATION_UNITS = { "s" => 1, "m" => 60, "h" => 3600, "d" => 86_400 }.freeze
-    # Rails appends the parallel test worker suffix after resolving database.yml.
-    WORKER_SUFFIX_BYTES = "_999999".bytesize
 
     Server = Data.define(:hostname, :portless, :service_name, :port_range, :command, :services) do
       def self.port_env_key(service)
@@ -159,17 +158,15 @@ module Railtree
     def database_name(environment, role = nil, identity: nil, worktree: nil, path: nil, limit: 63)
       env = environment.to_s
       role_suffix = (role.nil? || role.to_s == "primary") ? nil : role.to_s
-      target_path = path || worktree&.root
-      if target_path
-        budget = env == "test" ? limit - WORKER_SUFFIX_BYTES : limit
-        suffix = [ env, role_suffix ].compact.join("_")
-        # Fixed bytes: name + "_" + "_" + hash(8) + "_" + suffix = name + suffix + 11.
-        max_slug = budget - name.bytesize - suffix.bytesize - 11
-        token = GitWorktree.database_token_for(target_path, max_slug:)
-        [ name, token, suffix ].join("_")
-      else
-        [ name, identity, env, role_suffix ].compact.join("_")
-      end
+      return database_names(worktree).build(env, role_suffix, limit:) if worktree
+      return DatabaseNames.new(path, name).build(env, role_suffix, limit:) if path
+
+      [ name, identity, env, role_suffix ].compact.join("_")
+    end
+
+    def database_names(worktree)
+      scheme = StateStore.new(worktree, self).database_naming
+      DatabaseNames.new(worktree.root, name, scheme:)
     end
 
     private

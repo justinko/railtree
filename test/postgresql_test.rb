@@ -220,15 +220,17 @@ class PostgreSQLTest < Minitest::Test
           database_tasks: false
       ROLES
     end
+    targets = %w[development development_queue development_cable test].map { |suffix| database(suffix) }
     run_ok(@linked, "setup")
-    assert_includes names, database("development")
+    assert_empty targets - names
     run_ok(@linked, "archive")
-    assert_empty names.grep(/\A#{database("")}/)
+    assert_empty names & targets
 
     run_ok(@linked, "setup")
+    assert_empty targets - names
     remove_linked
     run_ok(@main, "prune")
-    assert_empty names.grep(/\A#{database("")}/)
+    assert_empty names & targets
   end
 
   def test_cleanup_guards_replicas_active_sessions_and_reset_with_external_roles
@@ -313,8 +315,10 @@ class PostgreSQLTest < Minitest::Test
     assert_failure(/Unexpected development database for cache/, @linked, "archive")
 
     File.write(database_yml, original_database)
+    targets = %w[development development_queue development_cable test].map { |suffix| database(suffix) }
+    assert_empty targets - names
     run_ok(@linked, "archive")
-    assert_empty names.grep(/\A#{database("")}/)
+    assert_empty names & targets
   end
 
   def test_discovered_checkout_requires_setup_before_cleanup
@@ -854,6 +858,81 @@ class PostgreSQLTest < Minitest::Test
     assert_equal [ "before", "before", "#{scope} #{db}", "setup", "provision #{scope}" ], File.readlines(@events, chomp: true)
   end
 
+  def test_archive_leaves_the_other_monorepo_apps_truncated_role_database_intact
+    checkout = File.join(@directory, "checkout-checkout-button")
+    git(@main, "worktree", "add", "--quiet", "--detach", checkout)
+    apps = %w[shop shop_checkout].map do |app|
+      root = File.join(checkout, app)
+      write_app(root)
+      write_config(root, "name" => app, "database" => { "prune" => true })
+      yaml = File.join(root, "config/database.yml")
+      File.write(yaml, File.read(yaml).gsub("queue", "analytics_reporting"))
+      run_ok(root, "setup")
+      root
+    end
+    first, second = apps.map do |root|
+      Railtree::Config.load(root).database_name("development", "analytics_reporting", worktree: Railtree::GitWorktree.new(root))
+    end
+    assert_empty [ first, second ] - names
+    run_ok(apps.first, "archive")
+    refute_includes names, first
+    assert_includes names, second
+    connection(second) { |db| assert_equal second, db.exec("SELECT current_database()").getvalue(0, 0) }
+  end
+
+  def test_prune_uses_the_compact_targets_of_a_legacy_registration_after_removal
+    targets = prepare_legacy_checkout
+    targets << "#{targets.last}_15"
+    create(targets.last, "test")
+    other = config.database_name("development", path: @linked)
+    create(other)
+    remove_linked
+
+    preview = run_ok(@main, "prune", "--dry-run", env: { "CALLBACK" => "target" })
+    targets.each { |name| assert_includes preview, "Would drop #{name}" }
+    refute_includes preview, other
+    assert_empty targets - names
+    refute File.exist?(@events)
+    run_ok(@main, "prune", env: { "CALLBACK" => "target" })
+    assert_equal "#{resource_namespace} #{targets.first}\n", File.read(@events)
+    assert_empty names & targets
+    assert_includes names, other
+    assert_empty @registry.candidates("prune")
+  end
+
+  def test_initialized_legacy_checkout_keeps_its_databases_across_hook_setup_and_archive
+    targets = prepare_legacy_checkout
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub('<%= Railtree.database("development") %>', "#{@app}_development"))
+    run_ok(@linked, "hook")
+    refute File.exist?(@events)
+    output = run_ok(@linked, "runner", "puts ActiveRecord::Base.connection.current_database", script: "bin/rails")
+    assert_equal targets.first, output.lines.last.strip
+    info = JSON.parse(run_ok(@linked, "info", "--json"))
+    assert_equal targets.first, info.dig("database", "conventional_estimates", "development")
+
+    report = run_ok(@linked, "setup")
+    targets.each { |name| assert_includes report, name }
+    run_ok(@linked, "archive", env: { "CALLBACK" => "target" })
+    assert_empty names & targets
+    assert_equal [ "setup", "#{resource_namespace} #{targets.first}" ], File.readlines(@events, chomp: true)
+  end
+
+  def test_replacement_cleans_up_the_previous_scheme_before_registering_new_names
+    previous = prepare_legacy_checkout
+    remove_linked
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    write_app(@linked)
+    run_ok(@linked, "setup", env: { "CALLBACK" => "target" })
+    assert_equal [ "#{resource_namespace} #{previous.first}", "setup" ], File.readlines(@events, chomp: true)
+    assert_empty names & previous
+    current = %w[development development_queue development_cable test].map { |suffix| database(suffix) }
+    assert_empty current - names
+    remove_linked
+    run_ok(@main, "prune")
+    assert_empty names & current
+  end
+
   def test_prunes_deleted_worktrees_with_long_directory_names_and_rejects_mismatched_cleaner_path
     long_dir = File.join(@directory, "checkout-redesign-experiment")
     git(@main, "worktree", "add", "--quiet", "--detach", long_dir)
@@ -880,6 +959,21 @@ class PostgreSQLTest < Minitest::Test
   end
 
   private
+    # The pre-directory naming format recorded no naming scheme in either file.
+    def prepare_legacy_checkout
+      state = { "instance" => SecureRandom.uuid, "primary_clone" => false }
+      entry = state.merge("identity" => @tree.identity, "managed" => true, "databases" => %w[queue cable],
+        "server" => @admin.exec("SELECT system_identifier FROM pg_control_system()").getvalue(0, 0))
+      @store.write_json(@store.checkout_state_path, state.merge("version" => 1))
+      @store.write_json(@store.registry_path, { "version" => 1, "worktrees" => { @linked => entry } })
+      @store.touch(@store.setup_marker_path)
+      %w[development development_queue development_cable test].map do |suffix|
+        name = "#{@app}_#{@tree.identity}_#{suffix}"
+        create(name, suffix == "test" ? "test" : "development")
+        name
+      end
+    end
+
     def assert_failure(pattern, ...)
       output, status = run_app(...)
       refute status.success?, output

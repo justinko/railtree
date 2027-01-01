@@ -62,6 +62,16 @@ module Railtree
       File.join(checkout_dir(tree), "checkout.json")
     end
 
+    # Pre-upgrade checkouts keep their compact names, including when setup
+    # temporarily clears the marker or PostgreSQL pruning is disabled.
+    def database_naming(tree = worktree)
+      return DatabaseNames::DIRECTORY unless tree.linked?
+      state = read_json(checkout_state_path(tree), invalid_message: "Cannot verify checkout instance for #{tree.root}")
+      return DatabaseNames.scheme(state) if state
+
+      missing?(setup_marker_path(tree)) ? DatabaseNames::DIRECTORY : DatabaseNames::COMPACT
+    end
+
     def setup_marker_path(tree = worktree)
       File.join(checkout_dir(tree), "setup")
     end

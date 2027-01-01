@@ -239,7 +239,7 @@ class ConfigTest < Minitest::Test
 
   def test_database_name_fits_directory_slug_to_limit_and_preserves_explicit_identity
     tree = Railtree::GitWorktree.new(@linked)
-    hash = Railtree::GitWorktree.hash_for(tree.root)
+    hash = Digest::SHA256.hexdigest("#{tree.root}\0shop\0shop")[0, 8]
     config = Railtree::Config.new("name" => "shop")
 
     assert_equal "shop_feature_worktree_#{hash}_development", config.database_name("development", worktree: tree)
@@ -248,6 +248,7 @@ class ConfigTest < Minitest::Test
     assert_equal "shop_#{tree.identity}_development", config.database_name("development", identity: tree.identity)
 
     long_app = Railtree::Config.new("name" => "a" * 45)
+    hash = Digest::SHA256.hexdigest([ tree.root, long_app.name, long_app.name ].join("\0"))[0, 8]
     assert_equal "#{"a" * 45}_f_#{hash}_development", long_app.database_name("development", worktree: tree)
   end
 end

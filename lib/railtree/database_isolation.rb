@@ -2,9 +2,6 @@ require "active_record/database_configurations"
 
 module Railtree
   class DatabaseIsolation
-    # Rails appends the worker number after it has resolved database.yml.
-    WORKER_SUFFIX_BYTES = Config::WORKER_SUFFIX_BYTES
-
     # Extend only this application's configuration in a linked checkout. Rails
     # reads it for both normal boot and database tasks. Leave the YAML untouched.
     module ConfigurationExtension
@@ -41,6 +38,7 @@ module Railtree
     def initialize(config, tree)
       @config = config
       @tree = tree
+      @names = config.database_names(tree)
     end
 
     def apply(raw, env = nil)
@@ -116,27 +114,17 @@ module Railtree
           name
         when "postgresql", "mysql2", "trilogy"
           limit = db["adapter"] == "postgresql" ? 63 : 64
-          limit -= WORKER_SUFFIX_BYTES if env == "test"
-          hash = GitWorktree.hash_for(@tree.root)
-          isolated = if name.end_with?("_#{hash}_#{env}") || name.include?("_#{hash}_#{env}_")
-            name
+          return name if @names.isolated?(name, env, limit:)
+
+          prefix = @config.database_name(env)
+          isolated = if name.start_with?("#{prefix}_")
+            @names.build(env, name.delete_prefix("#{prefix}_"), limit:)
           else
-            prefix = @config.database_name(env)
-            base, suffix = if name == prefix
-              [ @config.name, env ]
-            elsif name.start_with?("#{prefix}_")
-              [ @config.name, "#{env}_#{name.delete_prefix("#{prefix}_")}" ]
-            elsif name.end_with?("_#{env}")
-              [ name.delete_suffix("_#{env}"), env ]
-            else
-              [ name, env ]
-            end
-            max_slug = limit - base.bytesize - suffix.bytesize - 11
-            token = GitWorktree.database_token_for(@tree.root, max_slug:)
-            "#{base}_#{token}_#{suffix}"
+            @names.build(env, base: name.delete_suffix("_#{env}"), limit:)
           end
-          if isolated.bytesize > limit
-            raise Error, "Worktree database name for #{env}.#{role} exceeds #{limit} bytes. Shorten the base name."
+          budget = DatabaseNames.budget(env, limit)
+          if isolated.bytesize > budget
+            raise Error, "Worktree database name for #{env}.#{role} exceeds #{budget} bytes. Shorten the base name."
           end
           isolated
         else
