@@ -176,9 +176,10 @@ shortens the slug only as needed. The hash includes the checkout path, app name
 and database base name so apps in a monorepo stay distinct even when slugs
 are shortened.
 
-Existing checkouts keep their compact database names across upgrades, including
-when you rerun setup. New checkouts use the longer directory names. Archive and
-prune use the naming scheme recorded for each checkout.
+Existing checkouts keep their compact database names and the original handling
+of custom names across upgrades. New checkouts use the longer directory names.
+With `database: false`, explicit calls to `Railtree.database` keep using compact
+names before and after custom setup.
 
 `Railtree.database("development")` and `Railtree.database("development", "queue")`
 return conventional database names (using PostgreSQL's 63-byte limit). Use the actual Active Record connection
@@ -832,7 +833,9 @@ using the previous instance's recorded databases. With verified PostgreSQL
 pruning, run `bin/worktree setup` to clean up the previous instance.
 
 Otherwise use a fresh path, or review all existing databases and external
-resources for that identity. To intentionally reuse them, run
+resources for that identity. Before adoption, `bin/worktree info` estimates
+conventional database names using the previous registration's naming scheme.
+To intentionally reuse them, run
 `bin/worktree adopt IDENTITY` with the exact identity from `bin/worktree info`,
 then run setup. Adoption leaves the data in place. It cannot override a
 registered PostgreSQL cluster. The first run cannot identify databases left
@@ -904,6 +907,10 @@ Each clone records versioned JSON registrations in `<common_dir>/railtree/<app>/
 with an exclusive lock and atomic writes. Per-checkout instance and clone state lives in
 `<git_dir>/railtree/<app>/checkout.json`.
 
+Registries containing directory-based names use version 2. Older Railtree
+versions will reject the shared registry. Use an updated checkout for archive
+and prune. Compact-only registries retain version 1.
+
 ### Before dropping databases
 
 To release resources recorded in the development primary, set a callback in
@@ -928,6 +935,9 @@ registration for retry.
 - Prune requires both Git and the filesystem to confirm removal. It skips unregistered
   names, including databases from other clones. A missing directory still listed by Git
   is preserved.
+- Setup and cleanup check for database names shared with another registration or
+  live worktree. If two checkouts would use the same database, Railtree stops
+  before dropping it, even with `--force`.
 - Only exact names from `Railtree.database` are eligible, covering the linked
   development primary, the recorded development roles, test, and numeric test workers
   such as `_test_0` and `_test_15`. Main and production databases are excluded.

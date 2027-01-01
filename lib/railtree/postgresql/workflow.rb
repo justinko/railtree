@@ -124,7 +124,7 @@ module Railtree
         run_cleanup("prepare") if Railtree.config.database.prune?
         store = StateStore.new(Railtree.current, Railtree.config)
         FileUtils.rm_f(store.setup_marker_path)
-        Registry.new(Railtree.current, Railtree.config).reset do |entry, verify|
+        Registry.new(Railtree.current, Railtree.config).reset(roles:) do |entry, verify|
           cleaner = Cleaner.new(Railtree.identity, roles:, server: entry["server"],
             path: Railtree.current.root, scheme: DatabaseNames.scheme(entry))
           cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), reset: true, &verify)

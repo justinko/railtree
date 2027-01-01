@@ -151,6 +151,23 @@ class DatabaseIsolationTest < Minitest::Test
     end
   end
 
+  def test_shortened_names_cannot_overlap_another_checkout_before_role_registration
+    other = "#{@linked} extra"
+    git(@main, "worktree", "add", "--quiet", "--detach", other)
+    with_shared_database_hash do
+      %w[postgresql mysql2 trilogy].each do |adapter|
+        # Only the long role and custom base leave too little room to distinguish the directories.
+        @isolation.apply("development" => { "adapter" => adapter, "database" => "shop_development" })
+        %w[shop_development_analytics_reporting_archive long_custom_reporting_database].each do |source|
+          error = assert_raises(Railtree::Error) do
+            @isolation.apply("development" => { "adapter" => adapter, "database" => source })
+          end
+          assert_includes error.message, "Another worktree may own"
+        end
+      end
+    end
+  end
+
   def test_distinct_names_cannot_collapse_onto_one_worktree_database
     %w[postgresql mysql2 trilogy].each do |adapter|
       writer = { "adapter" => adapter, "database" => "shop_development" }

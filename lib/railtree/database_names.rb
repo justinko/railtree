@@ -39,6 +39,24 @@ module Railtree
       "#{base}_#{token}_#{suffix}"
     end
 
+    def development(roles)
+      [ build("development") ] + (roles - [ "primary" ]).map { |role| build("development", role) }
+    end
+
+    def overlaps?(other, roles)
+      # Parallel workers share their test primary's prefix.
+      build("test") == other.build("test") || development(roles).intersect?(other.development(roles))
+    end
+
+    # The original rewrite only exempted the app's conventional names. Custom
+    # sources can already contain the identity and still need it appended again.
+    def isolated_source?(name, env, limit:)
+      return isolated?(name, env, limit:) unless @scheme == COMPACT
+
+      standard = build(env)
+      name.bytesize <= self.class.budget(env, limit) && (name == standard || name.start_with?("#{standard}_"))
+    end
+
     def isolated?(name, env, limit:)
       return false if name.bytesize > self.class.budget(env, limit)
       if name.start_with?("#{@app}_")

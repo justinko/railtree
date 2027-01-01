@@ -58,6 +58,24 @@ class CLITest < Minitest::Test
     assert_includes JSON.parse(long_out.string).dig("database", "conventional_estimates", "development"), "a" * 45
   end
 
+  def test_info_shows_legacy_names_before_and_after_adopting_a_reused_path
+    tree = Railtree::GitWorktree.new(@linked)
+    store = Railtree::StateStore.new(tree, "shop")
+    entry = { "instance" => SecureRandom.uuid, "identity" => tree.identity, "managed" => false, "primary_clone" => false }
+    store.write_json(store.registry_path, { "version" => 1, "worktrees" => { @linked => entry } })
+    expected = %w[development test].to_h { |env| [ env, "shop_#{tree.identity}_#{env}" ] }
+    info = lambda do
+      out = StringIO.new
+      assert_equal 0, Railtree::CLI.new(@linked, stdout: out).run([ "info", "--json" ])
+      JSON.parse(out.string).dig("database", "conventional_estimates")
+    end
+
+    assert_equal expected, info.call
+    refute File.exist?(store.checkout_state_path)
+    assert_equal 0, Railtree::CLI.new(@linked, stdout: StringIO.new).run([ "adopt", tree.identity ])
+    assert_equal expected, info.call
+  end
+
   def test_doctor_hides_application_output_returns_status_and_never_marks_the_checkout
     FileUtils.mkdir_p(File.join(@linked, "bin"))
     script = File.join(@linked, "bin/rails")

@@ -21,6 +21,32 @@ class PostgreSQLTest < Minitest::Test
     assert_equal ["setup", "provision #{scope}", "setup", "provision #{scope}", "#{scope} #{db}"], File.readlines(@events, chomp: true)
   end
 
+  def test_helper_names_stay_stable_across_custom_setup_with_isolation_disabled
+    write_config(@linked, "name" => @app, "database" => false,
+      "setup" => { "command" => [ "bin/rails", "db:prepare" ] })
+    expected = "#{@app}_#{@tree.identity}_development"
+    run_ok(@linked, "setup")
+    assert_includes names, expected
+    assert File.exist?(@store.setup_marker_path)
+    refute File.exist?(@store.checkout_state_path)
+    output = run_ok(@linked, "runner", "puts ActiveRecord::Base.connection.current_database", script: "bin/rails")
+    assert_equal expected, output.lines.last.strip
+  end
+
+  def test_legacy_custom_source_containing_the_identity_keeps_its_data_after_setup
+    prepare_legacy_checkout
+    write_config(@linked, "name" => @app)
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub('<%= Railtree.database("development") %>', 'jobs_<%= Railtree.identity %>_development'))
+    original = "jobs_#{@tree.identity}_#{@tree.identity}_development"
+    create(original, token: "existing")
+
+    run_ok(@linked, "setup")
+    output = run_ok(@linked, "runner", "puts Resource.pluck(:token)", script: "bin/rails")
+    assert_equal "existing", output.lines.last.strip
+    refute_includes names, "jobs_#{@tree.identity}_development"
+  end
+
   def test_custom_setup_with_pruning_requires_registration_from_this_run
     marker = @store.setup_marker_path
     untracked = { "name" => @app, "setup" => { "command" => [ "bin/rails", "db:create", "db:migrate" ] }, "database" => { "prune" => true } }
@@ -878,6 +904,35 @@ class PostgreSQLTest < Minitest::Test
     refute_includes names, first
     assert_includes names, second
     connection(second) { |db| assert_equal second, db.exec("SELECT current_database()").getvalue(0, 0) }
+  end
+
+  def test_prune_refuses_a_database_collision_with_a_live_checkout_before_the_callback
+    register_linked
+    primary = database("development")
+    create(primary, token: "live")
+    remove_linked
+    other = File.join(@directory, "other", File.basename(@linked))
+    git(@main, "worktree", "add", "--quiet", "--detach", other)
+    tree = Railtree::GitWorktree.new(other)
+    refute_equal @tree.identity, tree.identity
+
+    # Make only the database tokens coincide in the cleanup process.
+    hash = primary.split("_")[-2]
+    File.open(File.join(@main, "config/application.rb"), "a") do |file|
+      file.puts <<~RUBY
+        original = Railtree::GitWorktree.method(:hash_for)
+        Railtree::GitWorktree.define_singleton_method(:hash_for) do |value|
+          value.include?("\\0") ? #{hash.inspect} : original.call(value)
+        end
+      RUBY
+    end
+    env = { "CALLBACK" => "target" }
+    assert_failure(/Another worktree may own/, @main, "prune", "--dry-run", env:)
+    refute File.exist?(@store.checkout_state_path(tree))
+    assert_failure(/Another worktree may own/, @main, "prune", "--force", env:)
+    refute File.exist?(@events)
+    assert_includes @registry.candidates("prune"), @linked
+    connection(primary) { |db| assert_equal "live", db.exec("SELECT token FROM resources").getvalue(0, 0) }
   end
 
   def test_prune_uses_the_compact_targets_of_a_legacy_registration_after_removal

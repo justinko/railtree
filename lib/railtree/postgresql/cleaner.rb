@@ -30,8 +30,8 @@ module Railtree
         @target = Target.new(config.name, identity, "development")
         @server = server
         roles ||= self.class.development_roles(config)
-        @primary = names.build("development")
-        @development = [ @primary ] + (roles - [ "primary" ]).map { |role| names.build("development", role) }
+        @development = names.development(roles)
+        @primary = @development.first
         @test = names.build("test")
         unless (@development + [ @test ]).all? { |name| name.match?(/\A[a-z0-9_]+\z/) && name.bytesize <= 63 }
           raise Error, "Invalid or overlong PostgreSQL database name"

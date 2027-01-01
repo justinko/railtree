@@ -165,7 +165,9 @@ module Railtree
     end
 
     def database_names(worktree)
-      scheme = StateStore.new(worktree, self).database_naming
+      # Helper-only configurations never claim a checkout, so setup completion
+      # cannot tell us which names were used. Keep the original helper format.
+      scheme = database.enabled? ? StateStore.new(worktree, self).database_naming : DatabaseNames::COMPACT
       DatabaseNames.new(worktree.root, name, scheme:)
     end
 

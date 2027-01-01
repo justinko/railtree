@@ -33,6 +33,17 @@ module RepositoryFixture
     respelled
   end
 
+  # Force the database tokens to share a hash without changing checkout identities.
+  def with_shared_database_hash
+    original = Railtree::GitWorktree.method(:hash_for)
+    Railtree::GitWorktree.define_singleton_method(:hash_for) do |value|
+      value.include?("\0") ? "12345678" : original.call(value)
+    end
+    yield
+  ensure
+    Railtree::GitWorktree.define_singleton_method(:hash_for, original)
+  end
+
   def git(path, *arguments)
     system("git", "-C", path, *arguments, out: File::NULL, err: File::NULL, exception: true)
   end

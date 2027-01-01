@@ -1,4 +1,5 @@
 require "active_record/database_configurations"
+require_relative "registry"
 
 module Railtree
   class DatabaseIsolation
@@ -114,10 +115,10 @@ module Railtree
           name
         when "postgresql", "mysql2", "trilogy"
           limit = db["adapter"] == "postgresql" ? 63 : 64
-          return name if @names.isolated?(name, env, limit:)
-
           prefix = @config.database_name(env)
-          isolated = if name.start_with?("#{prefix}_")
+          isolated = if @names.isolated_source?(name, env, limit:)
+            name
+          elsif name.start_with?("#{prefix}_")
             @names.build(env, name.delete_prefix("#{prefix}_"), limit:)
           else
             @names.build(env, base: name.delete_suffix("_#{env}"), limit:)
@@ -125,6 +126,10 @@ module Railtree
           budget = DatabaseNames.budget(env, limit)
           if isolated.bytesize > budget
             raise Error, "Worktree database name for #{env}.#{role} exceeds #{budget} bytes. Shorten the base name."
+          end
+          @other_names ||= Registry.new(@tree, @config).other_database_names
+          if @other_names.any? { |other| other.isolated?(isolated, env, limit:) }
+            raise Error, "Another worktree may own the database for #{env}.#{role}"
           end
           isolated
         else
