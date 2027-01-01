@@ -42,7 +42,7 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
-        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.4.0">Railtree 1.4 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.5.0">Railtree 1.5 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
         <p>Run two copies of your Rails app side by side. Sign in as a shopper in one tab and an admin in another. Run migrations while a coding agent runs tests on a separate database.</p>
         <div class="actions">
@@ -226,7 +226,7 @@ bin/worktree doctor</code></pre>
       <div>
         <details>
           <summary>Which databases are supported?</summary>
-          <p>Railtree adds a worktree identifier to PostgreSQL and MySQL database names. SQLite files stay inside each checkout. For multiple databases and shared connections, see <a href="https://github.com/justinko/railtree#database-isolation">database isolation</a>.</p>
+          <p>Railtree adds the worktree’s directory slug and a short hash to PostgreSQL and MySQL database names, keeping the full directory name when it fits within the adapter’s byte limit. SQLite files stay inside each checkout. For multiple databases and shared connections, see <a href="https://github.com/justinko/railtree#database-isolation">database isolation</a>.</p>
         </details>
         <details>
           <summary>Can I use a scratch database for one command?</summary>
