@@ -3,7 +3,7 @@ require_relative "lib/railtree/version"
 Gem::Specification.new do |spec|
   spec.name = "railtree"
   spec.version = Railtree::VERSION
-  spec.authors = [ "Justin Ko" ]
+  spec.authors = [ "Justin Ko", "Janko Marohnić" ]
   spec.summary = "Run the same Rails app in parallel Git worktrees"
   spec.description = "Railtree gives each Git worktree its own databases, session cookies, and local URL. It automates setup for Orca, Claude Code, and Codex."
   spec.homepage = "https://www.justinko.dev/railtree/"
