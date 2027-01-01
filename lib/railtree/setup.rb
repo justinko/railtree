@@ -191,11 +191,11 @@ module Railtree
         stdout.puts
         stdout.puts "Worktree: #{identity}" if identity
         if config.database.prune? && identity
-          stdout.puts "Development database: #{config.database_name("development", identity:)}"
+          stdout.puts "Development database: #{config.database_name("development", worktree: workspace.worktree)}"
           workspace.registry.recorded_roles.each do |role|
-            stdout.puts "Development #{role} database: #{config.database_name("development", role, identity:)}"
+            stdout.puts "Development #{role} database: #{config.database_name("development", role, worktree: workspace.worktree)}"
           end
-          stdout.puts "Test database: #{config.database_name("test", identity:)}"
+          stdout.puts "Test database: #{config.database_name("test", worktree: workspace.worktree)}"
         end
         stdout.puts "App URL: #{app_url}"
         stdout.puts "Start Rails: bin/worktree server"

@@ -236,7 +236,8 @@ class SetupTest < Minitest::Test
       assert_equal "app123", info.fetch("app")
       assert_equal name, info.fetch("service_name")
       assert_equal url, info.fetch("url")
-      database = path == @main ? "app123_development" : "app123_#{identity}_development"
+      tree = Railtree::GitWorktree.new(path)
+      database = Railtree::Config.load(path).database_name("development", worktree: (tree if path == @linked))
       assert_equal database, info.dig("database", "conventional_estimates", "development")
 
       output, status = run_script(path, "worktree", "server", "--", "--pid", "tmp/server pid")
@@ -269,9 +270,10 @@ class SetupTest < Minitest::Test
     output, status = run_script(@linked, "worktree", "setup")
 
     assert status.success?, output
-    identity = Railtree::GitWorktree.new(@linked).identity
-    assert_includes output, "Development database: app_#{identity}_development"
-    assert_includes output, "Test database: app_#{identity}_test"
+    tree = Railtree::GitWorktree.new(@linked)
+    config = Railtree::Config.load(@linked)
+    assert_includes output, "Development database: #{config.database_name("development", worktree: tree)}"
+    assert_includes output, "Test database: #{config.database_name("test", worktree: tree)}"
     assert_includes output, "Start jobs: bin/jobs"
   end
 

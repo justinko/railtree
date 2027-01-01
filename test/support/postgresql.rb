@@ -71,7 +71,19 @@ module PostgreSQL
   end
 
   def database(suffix, tree = @tree)
-    [ @app, tree&.identity, suffix ].compact.join("_")
+    raise ArgumentError, "Specify a database environment" if suffix.empty?
+    return [ @app, suffix ].join("_") unless tree
+
+    env, rest = suffix.split("_", 2)
+    if env == "test" && rest
+      "#{config.database_name("test", worktree: tree)}_#{rest}"
+    else
+      config.database_name(env, rest, worktree: tree)
+    end
+  end
+
+  def resource_namespace(tree = @tree, env = "development")
+    Railtree::Target.new(@app, tree&.identity, env).resource_namespace
   end
 
   def names

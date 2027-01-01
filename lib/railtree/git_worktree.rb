@@ -16,12 +16,25 @@ module Railtree
       git_paths.first != git_paths.last
     end
 
+    def self.slug_for(path, max_length: nil)
+      name = File.basename(path).downcase.gsub(/[^a-z0-9]+/, "_").sub(/\A_+/, "")
+      name = name[0, max_length] if max_length
+      name = name.sub(/_+\z/, "")
+      return name unless name.empty?
+
+      fallback = "worktree"
+      max_length ? fallback[0, max_length] : fallback
+    end
+
+    def self.hash_for(path)
+      Digest::SHA256.hexdigest(path)[0, 8]
+    end
+
     # Registry entries outlive their directories, so accept an already canonical path.
-    # Keep the slug compact (8 chars + 8-char hash = max 17 bytes) to stay comfortably
-    # within PostgreSQL's 56-byte parallel test database identifier budget.
+    # Keep the checkout identity compact (up to 8-char slug + 8-char hash) for
+    # hostnames, cookies, namespaces, and registry records.
     def self.identity_for(path)
-      name = File.basename(path).downcase.gsub(/[^a-z0-9]+/, "_").sub(/\A_+/, "")[0, 8].sub(/_+\z/, "")
-      "#{name.empty? ? "worktree" : name}_#{Digest::SHA256.hexdigest(path)[0, 8]}"
+      "#{slug_for(path, max_length: 8)}_#{hash_for(path)}"
     end
 
     def identity = self.class.identity_for(root)

@@ -21,15 +21,16 @@ class RegistryTest < Minitest::Test
     git(@main, "worktree", "add", "--detach", other)
     entry = { "instance" => SecureRandom.uuid, "identity" => @tree.identity, "primary_clone" => false, "managed" => true }
     @store.write_json(@store.checkout_state_path(@tree), {
-      "version" => Railtree::Registry::SCHEMA_VERSION,
+      "version" => 1,
       "instance" => entry["instance"],
       "primary_clone" => false
     })
-    @store.write_json(@file, { "version" => Railtree::Registry::SCHEMA_VERSION, "worktrees" => { @linked => entry } })
+    @store.write_json(@file, { "version" => 1, "worktrees" => { @linked => entry } })
 
     assert_empty @registry.candidates("prune")
     assert File.exist?(@store.registry_lock_path)
     assert_equal entry, entries.fetch(@linked)
+    assert_equal 2, JSON.parse(File.read(@file)).fetch("version")
     assert_equal [ @linked, other ], entries.keys.sort
     other_state = JSON.parse(File.read(@store.checkout_state_path(Railtree::GitWorktree.new(other))))
     assert_equal other_state.fetch("instance"), entries[other]["instance"]
@@ -58,6 +59,9 @@ class RegistryTest < Minitest::Test
     @linked_registry.candidates("prepare")
     @linked_registry.record_setup("123456", %w[queue cable])
     original = entries.fetch(@linked)
+    assert_equal "directory", original.fetch("database_naming")
+    assert_equal 2, JSON.parse(File.read(@file)).fetch("version")
+    assert_equal 2, JSON.parse(File.read(@store.checkout_state_path)).fetch("version")
 
     2.times do
       @linked_registry.cleanup("archive") { |entry| assert_equal original, entry }
@@ -68,6 +72,90 @@ class RegistryTest < Minitest::Test
     git(@main, "worktree", "remove", @linked)
     @registry.cleanup("prune") { |entry| assert_equal original, entry }
     assert_empty entries
+  end
+
+  def test_upgrades_unversioned_directory_registrations_without_changing_their_names
+    @linked_registry.claim!
+    @linked_registry.record_setup("123456", %w[queue cable])
+    original = entries
+    [ @file, @store.checkout_state_path ].each do |path|
+      @store.write_json(path, JSON.parse(File.read(path)).merge("version" => 1))
+    end
+    assert @linked_registry.claim!(inspect_only: true)
+    assert_equal 1, JSON.parse(File.read(@file)).fetch("version")
+    assert @linked_registry.claim!
+    assert_equal 2, JSON.parse(File.read(@file)).fetch("version")
+    assert_equal 2, JSON.parse(File.read(@store.checkout_state_path)).fetch("version")
+    assert_equal original, entries
+  end
+
+  def test_refuses_unknown_or_inconsistent_database_naming_before_cleanup
+    @linked_registry.claim!
+    @linked_registry.record_setup("123456", %w[queue cable])
+    data = JSON.parse(File.read(@file))
+    [ "unknown", "compact" ].each do |scheme|
+      data["worktrees"][@linked]["database_naming"] = scheme
+      @store.write_json(@file, data)
+      assert_raises(Railtree::Error) { @linked_registry.claim!(inspect_only: true) }
+      assert_raises(Railtree::Error) { @linked_registry.cleanup("prepare") { flunk } }
+      assert_equal data.fetch("worktrees"), entries
+    end
+  end
+
+  def test_marker_only_checkout_keeps_compact_names_without_pruning
+    @store.touch(@store.setup_marker_path)
+    expected = "bookmarket_#{@tree.identity}_test"
+    assert_equal expected, @config.database_name("test", worktree: @tree)
+    @linked_registry.claim!
+    File.unlink(@store.setup_marker_path)
+    assert_equal expected, @config.database_name("test", worktree: @tree)
+    assert_equal "compact", entries.fetch(@linked).fetch("database_naming")
+    assert_equal 1, JSON.parse(File.read(@file)).fetch("version")
+    assert_equal 1, JSON.parse(File.read(@store.checkout_state_path)).fetch("version")
+  end
+
+  def test_claim_checks_live_unregistered_paths_and_removed_registrations_for_database_collisions
+    other = File.join(@directory, "another", File.basename(@linked))
+    @linked_registry.claim!
+    git(@main, "worktree", "add", "--quiet", "--detach", other)
+    tree = Railtree::GitWorktree.new(other)
+    refute_equal @tree.identity, tree.identity
+    registry = Railtree::Registry.new(tree, @config)
+    with_shared_database_hash do
+      assert_raises(Railtree::Error) { @linked_registry.claim!(inspect_only: true) }
+      assert_raises(Railtree::Error) { registry.claim! }
+      git(@main, "worktree", "remove", @linked)
+      assert_raises(Railtree::Error) { registry.claim! }
+      refute File.exist?(@store.checkout_state_path(tree))
+      assert_equal [ @linked ], entries.keys
+    end
+  end
+
+  def test_shortened_role_collisions_are_checked_when_registering_and_rechecking_cleanup
+    other = "#{@linked} extra"
+    git(@main, "worktree", "add", "--quiet", "--detach", other)
+    other_tree = Railtree::GitWorktree.new(other)
+    @linked_registry.candidates("prepare")
+    roles = %w[analytics_reporting]
+    with_shared_database_hash do
+      @linked_registry.claim!
+      refute_equal @config.database_name("development", worktree: @tree),
+        @config.database_name("development", worktree: other_tree)
+      assert_equal @config.database_name("development", roles.first, worktree: @tree),
+        @config.database_name("development", roles.first, worktree: other_tree)
+      assert_raises(Railtree::Error) { @linked_registry.record_setup("123456", roles) }
+      refute entries.fetch(@linked).key?("server")
+    end
+    @linked_registry.record_setup("123456", roles)
+    @linked_registry.cleanup("archive") do |_, verify|
+      with_shared_database_hash do
+        assert_raises(Railtree::Error) { verify.call }
+      end
+    end
+    git(@main, "worktree", "remove", other)
+    with_shared_database_hash do
+      assert_raises(Railtree::Error) { @linked_registry.cleanup("archive") { flunk } }
+    end
   end
 
   def test_prune_dry_run_verifies_orphans_without_mutating_registry
@@ -111,7 +199,7 @@ class RegistryTest < Minitest::Test
 
     @linked_registry.protect_primary_clone("123456")
     # Simulate crash after registry write but before checkout.json write.
-    @store.write_json(state_path, { "version" => Railtree::Registry::SCHEMA_VERSION, "instance" => uuid, "primary_clone" => false })
+    @store.write_json(state_path, JSON.parse(File.read(state_path)).merge("primary_clone" => false))
     assert_empty @linked_registry.candidates("prepare")
     @linked_registry.protect_primary_clone("123456")
     @linked_registry.record_setup("123456", [ "cable" ])
@@ -220,7 +308,7 @@ class RegistryTest < Minitest::Test
     original = File.read(@file)
     wrong_id = JSON.parse(original)
     wrong_id["worktrees"][@linked]["identity"].sub!(/\Afeature/, "wrong")
-    wrong_version = JSON.parse(original).merge("version" => 2)
+    wrong_version = JSON.parse(original).merge("version" => 3)
     git(@main, "worktree", "remove", @linked)
     [ JSON.generate(wrong_id), JSON.generate(wrong_version), "{", "[]" ].each do |bad|
       File.write(@file, bad)

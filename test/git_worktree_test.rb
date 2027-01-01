@@ -151,6 +151,21 @@ class GitWorktreeTest < Minitest::Test
     end
   end
 
+  def test_slug_keeps_full_name_and_avoids_trailing_separators
+    path = File.join(@directory, "checkout-redesign")
+    hash = GitWorktree.hash_for(path)
+
+    assert_equal "checkout_redesign", GitWorktree.slug_for(path)
+    assert_equal "checkout", GitWorktree.slug_for(path, max_length: 8)
+    assert_equal "checkout", GitWorktree.slug_for(path, max_length: 9)
+    assert_equal "checkout_r", GitWorktree.slug_for(path, max_length: 10)
+    assert_equal "checkout_#{hash}", GitWorktree.identity_for(path)
+
+    non_ascii = File.join(@directory, "雪 !")
+    assert_equal "worktree", GitWorktree.slug_for(non_ascii)
+    assert_equal "work", GitWorktree.slug_for(non_ascii, max_length: 4)
+  end
+
   def test_links_a_missing_file_from_the_main_checkout_and_can_be_repeated
     [ @main, @linked ].each { |path| FileUtils.mkdir_p(File.join(path, "config")) }
     File.write(File.join(@main, "config/master.key"), "main-key")

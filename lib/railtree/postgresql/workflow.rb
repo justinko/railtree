@@ -101,13 +101,14 @@ module Railtree
         raise Error, "Forced cleanup is only supported for archive and prune" if force && !allow_force
 
         registry = Registry.new(GitWorktree.new(Rails.root), Railtree.config)
-        registry.cleanup(action, dry_run:) do |entry, verify|
+        registry.cleanup(action, dry_run:) do |entry, verify, path|
           identity = entry.fetch("identity")
           unless entry["server"]
             raise Error, "No recorded PostgreSQL server for #{identity}. Cannot verify whether its databases are already absent. " \
               "Run bin/worktree setup with database.prune enabled in the original checkout, or review the orphan manually if it is gone."
           end
-          cleaner = Cleaner.new(identity, roles: entry.fetch("databases"), server: entry.fetch("server"))
+          cleaner = Cleaner.new(identity, roles: entry.fetch("databases"), server: entry.fetch("server"),
+            path:, scheme: DatabaseNames.scheme(entry))
           cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), dry_run:, force:, allow_force_hint: allow_force, &verify)
         end
       end
@@ -123,8 +124,9 @@ module Railtree
         run_cleanup("prepare") if Railtree.config.database.prune?
         store = StateStore.new(Railtree.current, Railtree.config)
         FileUtils.rm_f(store.setup_marker_path)
-        Registry.new(Railtree.current, Railtree.config).reset do |entry, verify|
-          cleaner = Cleaner.new(Railtree.identity, roles:, server: entry["server"])
+        Registry.new(Railtree.current, Railtree.config).reset(roles:) do |entry, verify|
+          cleaner = Cleaner.new(Railtree.identity, roles:, server: entry["server"],
+            path: Railtree.current.root, scheme: DatabaseNames.scheme(entry))
           cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), reset: true, &verify)
         end
       end

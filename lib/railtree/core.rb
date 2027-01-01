@@ -47,7 +47,7 @@ module Railtree
     end
 
     def database(environment, role = nil)
-      config.database_name(environment, role, identity: (identity if ISOLATED_ENVIRONMENTS.include?(environment.to_s)))
+      config.database_name(environment, role, worktree: (current if ISOLATED_ENVIRONMENTS.include?(environment.to_s)))
     end
 
     # Appends the worktree identity to cookie names in linked development checkouts,

@@ -1,6 +1,7 @@
 require "digest"
 require "pathname"
 require "yaml"
+require_relative "database_names"
 
 module Railtree
   # Settings shared by bin/worktree and the Railtie. Plain YAML so setup and
@@ -152,9 +153,22 @@ module Railtree
       server.services.to_h { |service| [ service, port(worktree, service:, environment:) ] }
     end
 
-    # Database name for an environment and role, isolated by worktree identity when given one.
-    def database_name(environment, role = nil, identity: nil)
-      [ name, identity, environment, (role.to_s unless role.nil? || role.to_s == "primary") ].compact.join("_")
+    # Database name for an environment and role, isolated by worktree path (fitting
+    # the directory slug to the adapter byte limit) or an explicit identity.
+    def database_name(environment, role = nil, identity: nil, worktree: nil, path: nil, limit: 63)
+      env = environment.to_s
+      role_suffix = (role.nil? || role.to_s == "primary") ? nil : role.to_s
+      return database_names(worktree).build(env, role_suffix, limit:) if worktree
+      return DatabaseNames.new(path, name).build(env, role_suffix, limit:) if path
+
+      [ name, identity, env, role_suffix ].compact.join("_")
+    end
+
+    def database_names(worktree)
+      # Helper-only configurations never claim a checkout, so setup completion
+      # cannot tell us which names were used. Keep the original helper format.
+      scheme = database.enabled? ? StateStore.new(worktree, self).database_naming : DatabaseNames::COMPACT
+      DatabaseNames.new(worktree.root, name, scheme:)
     end
 
     private

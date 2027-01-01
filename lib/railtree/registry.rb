@@ -11,7 +11,8 @@ module Railtree
   # reuse and track primary_clone without authorizing PostgreSQL pruning; entries
   # with managed: true and a verified server/databases set participate in cleanup.
   class Registry
-    SCHEMA_VERSION = 1
+    LEGACY_VERSION = 1
+    SCHEMA_VERSION = 2
     UUID = /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
 
     class Replacement < Error; end
@@ -41,6 +42,20 @@ module Railtree
       read.dig(@root, "server")
     end
 
+    # Adoption keeps the previous owner's names, even before the replacement
+    # has a local checkout record. Preview those names without claiming them.
+    def database_names_for_info
+      entry = read[@root]
+      return @config.database_names(@tree) unless entry && !entry.key?("server")
+
+      DatabaseNames.new(@root, @config.name, scheme: DatabaseNames.scheme(entry))
+    end
+
+    # Rails can resolve custom bases and roles that are never registered for pruning.
+    def other_database_names
+      database_owners(@root, read, live_for_claim).map(&:first)
+    end
+
     def recorded_roles
       Array(read.dig(@root, "databases"))
     rescue Error
@@ -55,12 +70,13 @@ module Railtree
         if entry && (!same_checkout?(entry, checkout) || (entry["server"] && entry["server"] != server))
           raise Error, "Checkout or PostgreSQL server changed before publishing clone"
         end
+        verify_database_ownership!(@root, entry || checkout, entries, live)
         if entry && !entry["primary_clone"]
           entry["primary_clone"] = true
           save(entries)
         end
         unless checkout["primary_clone"]
-          write_checkout_state(@tree, checkout.fetch("instance"), primary_clone: true)
+          write_checkout_state(@tree, checkout.fetch("instance"), primary_clone: true, scheme: DatabaseNames.scheme(checkout))
         end
       end
     end
@@ -79,13 +95,13 @@ module Railtree
 
     # A reset may be requested without opting in to pruning. Verify the
     # current checkout throughout, including any prior registration.
-    def reset
+    def reset(roles: [])
       locked do |entries|
         _, live = inventory(register: true)
         checkout = live.fetch(@root)
         registered = entries[@root]
         entry = registered || checkout
-        verify = -> { verify!(@root, entry, checkout, "archive", registered:) }
+        verify = -> { verify!(@root, entry, checkout, "archive", registered:, roles:) }
         verify.call
         yield entry, verify
         verify.call
@@ -109,11 +125,13 @@ module Railtree
 
         updated = entry.merge(
           "managed" => true,
+          "database_naming" => DatabaseNames.scheme(entry),
           "server" => server,
           "databases" => entry.fetch("databases", []) | roles
         )
         updated["setup_id"] = setup_id if setup_id
         raise Error, "Invalid PostgreSQL server or roles for #{@root}" unless valid_database_settings?(updated)
+        verify_database_ownership!(@root, updated, entries, live)
         return if entry == updated
         entries[@root] = updated
         save(entries)
@@ -138,7 +156,7 @@ module Railtree
     end
 
     # Registers live checkouts (unless dry_run), verifies each candidate, yields
-    # (entry, verify), and updates registry state on verified completion.
+    # (entry, verify, path), and updates registry state on verified completion.
     def cleanup(action, dry_run: false)
       with_candidates(action, dry_run:) do |entries, live, targets|
         failed = false
@@ -147,7 +165,7 @@ module Railtree
           verify = -> { verify!(path, entry, live[path], action, allow_unregistered: dry_run) }
           begin
             verify.call
-            yield entry, verify
+            yield entry, verify, path
           rescue StandardError => error
             raise if path == @root
             warn "Could not clean up #{path}: #{error.message}"
@@ -178,7 +196,7 @@ module Railtree
 
     private
       def with_candidates(action, dry_run:)
-        locked do |entries|
+        locked(upgrade: !dry_run) do |entries|
           paths, live = inventory(register: !dry_run, allow_unregistered: dry_run)
           sync_live!(entries, live) unless dry_run
           targets = select_candidates(action, entries, paths, live)
@@ -201,12 +219,18 @@ module Railtree
         elsif entry && entry["instance"] != state&.fetch("instance")
           raise Replacement, "Previous checkout owns these databases. Run bin/worktree setup for verified cleanup " \
             "or review the databases before bin/worktree adopt #{@tree.identity}."
+        elsif entry && DatabaseNames.scheme(state) != DatabaseNames.scheme(entry)
+          raise Error, "Database naming scheme changed for #{@root}"
         end
+        scheme = entry ? DatabaseNames.scheme(entry) : @store.database_naming
+        verify_database_ownership!(@root, entry || { "database_naming" => scheme }, entries, live_for_claim)
         return !entry.nil? if inspect_only
 
         instance = state ? state.fetch("instance") : SecureRandom.uuid
         copied = [ state, entry ].compact.any? { |record| Registry.primary_clone?(record) }
-        write_checkout_state(@tree, instance, primary_clone: copied) if adopt || !state
+        if adopt || !state || state["version"] != version_for(scheme)
+          write_checkout_state(@tree, instance, primary_clone: copied, scheme:)
+        end
 
         updated = if entry
           adopt ? entry.merge("instance" => instance, "primary_clone" => copied) : entry
@@ -214,6 +238,7 @@ module Railtree
           {
             "instance" => instance,
             "identity" => @tree.identity,
+            "database_naming" => scheme,
             "primary_clone" => copied,
             "managed" => false
           }
@@ -248,37 +273,42 @@ module Railtree
       def clear_clone_protection(entries, entry)
         return unless Registry.primary_clone?(entry)
 
-        write_checkout_state(@tree, entry.fetch("instance"), primary_clone: false)
+        write_checkout_state(@tree, entry.fetch("instance"), primary_clone: false, scheme: DatabaseNames.scheme(entry))
         if entries.key?(@root)
           entry["primary_clone"] = false
           save(entries)
         end
       end
 
-      def locked
+      def locked(upgrade: true)
         DatabaseUrls.require_isolation!
         @store.with_lock(@store.registry_lock_path, "Cannot lock worktree registry") do
-          yield read
+          yield read(upgrade:)
         end
       end
 
       def same_checkout?(entry, checkout)
-        checkout && entry["identity"] == checkout["identity"] && entry["instance"] == checkout["instance"]
+        return false unless checkout && entry["identity"] == checkout["identity"] && entry["instance"] == checkout["instance"]
+        if DatabaseNames.scheme(entry) != DatabaseNames.scheme(checkout)
+          raise Error, "Database naming scheme changed for #{entry["identity"]}"
+        end
+        true
       end
 
       def read_checkout_state(path, root_path)
         data = @store.read_json(path, invalid_message: "Cannot verify checkout instance for #{root_path}")
-        unless data.is_a?(Hash) && data["version"] == SCHEMA_VERSION &&
+        unless data.is_a?(Hash) && [ LEGACY_VERSION, SCHEMA_VERSION ].include?(data["version"]) &&
             valid_uuid?(data["instance"]) && boolean?(data["primary_clone"])
           raise Error, "Cannot verify checkout instance for #{root_path}"
         end
         data
       end
 
-      def write_checkout_state(tree, instance, primary_clone:)
+      def write_checkout_state(tree, instance, primary_clone:, scheme:)
         @store.write_json(@store.checkout_state_path(tree), {
-          "version" => SCHEMA_VERSION,
+          "version" => version_for(scheme),
           "instance" => instance,
+          "database_naming" => scheme,
           "primary_clone" => primary_clone
         })
       end
@@ -315,11 +345,11 @@ module Railtree
         targets
       end
 
-      def read
+      def read(upgrade: false)
         data = @store.read_json(@store.registry_path, invalid_message: "Invalid worktree registry: #{@store.registry_path}")
         return {} if data.nil?
 
-        unless data.is_a?(Hash) && data["version"] == SCHEMA_VERSION && data["worktrees"].is_a?(Hash)
+        unless data.is_a?(Hash) && [ LEGACY_VERSION, SCHEMA_VERSION ].include?(data["version"]) && data["worktrees"].is_a?(Hash)
           raise Error, "Invalid worktree registry: #{@store.registry_path}"
         end
 
@@ -332,18 +362,32 @@ module Railtree
         }
           raise Error, "Invalid worktree registration in #{@store.registry_path}"
         end
+        # Early directory registrations used version 1. Protect those even
+        # when the next setup has no change to the server or roles.
+        save(entries) if upgrade && data["version"] == LEGACY_VERSION && directory_names?(entries)
         entries
       end
 
       def valid_database_settings?(entry)
+        DatabaseNames.scheme(entry)
         return true unless entry.key?("server") || entry.key?("databases")
 
         entry["server"].is_a?(String) && entry["server"].match?(/\A\d+\z/) &&
           entry["databases"].is_a?(Array) && entry["databases"].all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
       end
 
+      def version_for(scheme)
+        scheme == DatabaseNames::DIRECTORY ? SCHEMA_VERSION : LEGACY_VERSION
+      end
+
+      def directory_names?(entries)
+        entries.any? { |_, entry| DatabaseNames.scheme(entry) == DatabaseNames::DIRECTORY }
+      end
+
       def save(entries)
-        @store.write_json(@store.registry_path, { "version" => SCHEMA_VERSION, "worktrees" => entries })
+        # Older readers assume compact names for the whole file.
+        version = directory_names?(entries) ? SCHEMA_VERSION : LEGACY_VERSION
+        @store.write_json(@store.registry_path, { "version" => version, "worktrees" => entries })
       end
 
       def inventory(register: false, allow_unregistered: false)
@@ -367,8 +411,10 @@ module Railtree
           state_path = @store.checkout_state_path(tree)
           if @store.missing?(state_path)
             if register
-              write_checkout_state(tree, SecureRandom.uuid, primary_clone: false)
+              write_checkout_state(tree, SecureRandom.uuid, primary_clone: false, scheme: @store.database_naming(tree))
             elsif allow_unregistered
+              # A read-only inventory must still protect this checkout's names.
+              live[path] = { "identity" => tree.identity, "database_naming" => @store.database_naming(tree) }
               next
             end
           end
@@ -376,6 +422,7 @@ module Railtree
           live[path] = {
             "instance" => state.fetch("instance"),
             "identity" => tree.identity,
+            "database_naming" => DatabaseNames.scheme(state),
             "primary_clone" => state.fetch("primary_clone")
           }
         end
@@ -388,9 +435,42 @@ module Railtree
         paths.include?(path) || paths.any? { |listed| @store.missing?(listed) && listed.casecmp?(path) }
       end
 
-      def verify!(path, entry, checkout, action, registered: entry, allow_unregistered: false)
+      def live_for_claim
+        # Avoid spawning Git during boot when this is the only linked checkout.
+        return {} if Dir.children(File.join(@common, "worktrees")) == [ File.basename(@tree.git_dir) ]
+        inventory(allow_unregistered: true).last
+      end
+
+      # Keep both sets of names if a path has been reused with a different scheme.
+      def database_owners(path, entries, live)
+        records = {}
+        [ entries, live ].each do |owners|
+          owners.each do |other, record|
+            next if other == path
+            records[[ other, DatabaseNames.scheme(record) ]] ||= record.fetch("databases", [])
+          end
+        end
+        records.map do |(other, scheme), roles|
+          [ DatabaseNames.new(other, @config.name, scheme:), roles ]
+        end
+      end
+
+      # A database token has its own hash and a role-specific slug budget.
+      def verify_database_ownership!(path, entry, entries, live, roles: [])
+        names = DatabaseNames.new(path, @config.name, scheme: DatabaseNames.scheme(entry))
+        roles |= entry.fetch("databases", [])
+        database_owners(path, entries, live).each do |other_names, other_roles|
+          if names.overlaps?(other_names, roles | other_roles)
+            raise Error, "Another worktree may own the databases for #{path}"
+          end
+        end
+      end
+
+      def verify!(path, entry, checkout, action, registered: entry, allow_unregistered: false, roles: [])
         paths, live = inventory(allow_unregistered:)
-        raise Error, "Registration changed for #{path}" unless read[path] == registered
+        entries = read
+        raise Error, "Registration changed for #{path}" unless entries[path] == registered
+        verify_database_ownership!(path, entry, entries, live, roles:)
         instance = entry.fetch("instance")
         if paths.any? { |other| other != path && GitWorktree.identity_for(other) == entry["identity"] } ||
             live.any? { |other, record| other != path && record["instance"] == instance }

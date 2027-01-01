@@ -79,12 +79,12 @@ module Railtree
           "services" => config.service_ports(worktree, environment:),
           "setup_completed" => (worktree.linked? ? File.exist?(marker_path) : nil),
           "database" => if config.database.enabled?
+            names = registry.database_names_for_info if worktree.linked?
             {
               "strategy" => config.database.strategy,
               "prune" => config.database.prune?,
-              "conventional_estimates" => {
-                "development" => config.database_name("development", identity: id),
-                "test" => config.database_name("test", identity: id)
+              "conventional_estimates" => ISOLATED_ENVIRONMENTS.to_h { |env|
+                [ env, names ? names.build(env) : config.database_name(env) ]
               }
             }
           else

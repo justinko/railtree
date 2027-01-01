@@ -1,10 +1,8 @@
 require "active_record/database_configurations"
+require_relative "registry"
 
 module Railtree
   class DatabaseIsolation
-    # Rails appends the worker number after it has resolved database.yml.
-    WORKER_SUFFIX_BYTES = "_999999".bytesize
-
     # Extend only this application's configuration in a linked checkout. Rails
     # reads it for both normal boot and database tasks. Leave the YAML untouched.
     module ConfigurationExtension
@@ -41,6 +39,7 @@ module Railtree
     def initialize(config, tree)
       @config = config
       @tree = tree
+      @names = config.database_names(tree)
     end
 
     def apply(raw, env = nil)
@@ -62,7 +61,7 @@ module Railtree
           # one. Check the original before replacing it, allowing Railtree.database.
           if environment == "development" && managed_sources.include?(role) && Env.setup_for?(@tree.identity)
             conventional = @config.database_name(environment, role)
-            unless source == conventional || source == @config.database_name(environment, role, identity: @tree.identity)
+            unless source == conventional || source == @config.database_name(environment, role, worktree: @tree)
               raise Error, "Cloning development.#{role} requires the conventional source #{conventional}. Check name in #{Config::FILE}."
             end
           end
@@ -115,26 +114,22 @@ module Railtree
           end
           name
         when "postgresql", "mysql2", "trilogy"
-          identity = @tree.identity
-          standard = @config.database_name(env, identity:)
-          # A replica typically names its writer's database. Give both the same
-          # target even though the replica has a different configuration name.
-          prefix = @config.database_name(env)
-          isolated = if name == standard || name.start_with?("#{standard}_")
-            name
-          elsif name == prefix || name.start_with?("#{prefix}_")
-            name.sub(prefix, standard)
-          elsif name.end_with?("_#{env}")
-            # Insert the worktree identity before the trailing _development/_test suffix
-            # instead of duplicating it.
-            "#{name.delete_suffix("_#{env}")}_#{identity}_#{env}"
-          else
-            "#{name}_#{identity}_#{env}"
-          end
           limit = db["adapter"] == "postgresql" ? 63 : 64
-          limit -= WORKER_SUFFIX_BYTES if env == "test"
-          if isolated.bytesize > limit
-            raise Error, "Worktree database name for #{env}.#{role} exceeds #{limit} bytes. Shorten the base name."
+          prefix = @config.database_name(env)
+          isolated = if @names.isolated_source?(name, env, limit:)
+            name
+          elsif name.start_with?("#{prefix}_")
+            @names.build(env, name.delete_prefix("#{prefix}_"), limit:)
+          else
+            @names.build(env, base: name.delete_suffix("_#{env}"), limit:)
+          end
+          budget = DatabaseNames.budget(env, limit)
+          if isolated.bytesize > budget
+            raise Error, "Worktree database name for #{env}.#{role} exceeds #{budget} bytes. Shorten the base name."
+          end
+          @other_names ||= Registry.new(@tree, @config).other_database_names
+          if @other_names.any? { |other| other.isolated?(isolated, env, limit:) }
+            raise Error, "Another worktree may own the database for #{env}.#{role}"
           end
           isolated
         else

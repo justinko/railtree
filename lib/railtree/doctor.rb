@@ -128,7 +128,8 @@ module Railtree
         if db.adapter == "sqlite3"
           DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current)
         else
-          db.database.to_s.include?("_#{Railtree.identity}_#{db.env_name}")
+          limit = db.adapter == "postgresql" ? 63 : 64
+          Railtree.config.database_names(Railtree.current).isolated?(db.database.to_s, db.env_name, limit:)
         end
       end
 
