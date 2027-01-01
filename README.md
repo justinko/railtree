@@ -157,7 +157,7 @@ No edits to a standard Rails database configuration are required.
 | Configuration | Behavior |
 | --- | --- |
 | SQLite | Keeps local paths such as `storage/development.sqlite3` and in-memory databases. Rejects files outside this checkout. |
-| PostgreSQL, MySQL (mysql2 or Trilogy) | Adds the worktree identity to each database name. For example, `myapp_development` becomes `myapp_feature_a1b2c3d4_development` and `analytics_development` becomes `analytics_feature_a1b2c3d4_development`. |
+| PostgreSQL, MySQL (mysql2 or Trilogy) | Inserts the worktree directory slug and 8-character path hash into each database name, keeping the full directory name when it fits and shortening it only to stay within the adapter's byte limit. For example, for a `checkout-redesign` worktree, `shop_development` becomes `shop_checkout_redesign_2d40d477_development` and `analytics_development` becomes `analytics_checkout_redesign_2d40d477_development`. |
 | Multiple databases | Replicas naming the same database follow their writer. Boot stops if different source names map to one worktree database. |
 | External database | To share an unmanaged connection, set `database_tasks: false` on it and list its role under `database.external`. The app can still write to it. |
 | No Active Record | The generator sets `database: false` and Railtree skips its database tasks. |
@@ -170,10 +170,12 @@ set `database: false`. This skips implicit `bin/setup` and database tasks and re
 
 Railtree reserves seven bytes for parallel test worker suffixes such as `_999999`.
 The isolated test name can use up to 56 bytes on PostgreSQL and 57 on MySQL.
-Development names retain the full 63 and 64 bytes respectively.
+Development names retain the full 63 and 64 bytes respectively. Each database name
+keeps the full sanitized directory slug when it fits within its byte limit and
+shortens the slug only as needed.
 
 `Railtree.database("development")` and `Railtree.database("development", "queue")`
-return conventional database names. Use the actual Active Record connection
+return conventional database names (using PostgreSQL's 63-byte limit). Use the actual Active Record connection
 configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.
 
 ### Use another database for one command
@@ -445,7 +447,7 @@ require "railtree/seeded_template"
 primary = ActiveRecord::Base.configurations.configs_for(env_name: "development", name: "primary")
 Railtree::SeededTemplate.prepare!(
   primary: primary,
-  destination: "library_#{Railtree.identity}_development",
+  destination: Railtree.database("development"),
   name: "library",
   dependencies: ["data/books.csv"]
 )
@@ -579,7 +581,7 @@ session store and cookie options and skips API-only apps and disabled sessions.
 
 - `Railtree.suffixed(:session_id)` — appends the worktree identity in linked development checkouts (preserving `Symbol` vs `String`).
 - `Railtree.namespace("cart", separator: ":")` — prefixes a custom key with the app, checkout and environment, e.g. `shop_main_development:cart`. Returns the original key outside configured development and test apps.
-- `Railtree.linked?` / `Railtree.current` / `Railtree.identity` — inspect the current worktree.
+- `Railtree.linked?` / `Railtree.current` / `Railtree.identity` — inspect the current worktree (`identity` stays compact at up to an 8-character slug plus an 8-character hash for hostnames, cookies, and namespaces).
 - `Railtree.port` / `Railtree.port(:vite)` — deterministic local ports (usable before Rails boots).
 - `Railtree.app_url` / `Railtree.url_options` / `Railtree.service_name` — inspect resolved URLs.
 

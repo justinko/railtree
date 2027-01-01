@@ -115,7 +115,7 @@ module Railtree
 
       def dispatch(operation, context)
         if context.managed && @settings.database.prune? && operation == :setup
-          context.client.server = PostgreSQL::Cleaner.new(context.tree.identity).register_setup
+          context.client.server = PostgreSQL::Cleaner.new(context.tree.identity, path: context.tree.root).register_setup
         end
 
         version = nil

@@ -128,7 +128,8 @@ module Railtree
         if db.adapter == "sqlite3"
           DatabaseIsolation.local_sqlite_path?(db.database, Railtree.current)
         else
-          db.database.to_s.include?("_#{Railtree.identity}_#{db.env_name}")
+          hash = GitWorktree.hash_for(Railtree.current.root)
+          db.database.to_s.match?(/_[a-z0-9_]+_#{hash}_#{Regexp.escape(db.env_name)}(?:\z|_)/)
         end
       end
 

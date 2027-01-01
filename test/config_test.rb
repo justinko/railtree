@@ -236,4 +236,18 @@ class ConfigTest < Minitest::Test
       assert_includes error.message, "Use an array of command arguments for #{section}.#{key}."
     end
   end
+
+  def test_database_name_fits_directory_slug_to_limit_and_preserves_explicit_identity
+    tree = Railtree::GitWorktree.new(@linked)
+    hash = Railtree::GitWorktree.hash_for(tree.root)
+    config = Railtree::Config.new("name" => "shop")
+
+    assert_equal "shop_feature_worktree_#{hash}_development", config.database_name("development", worktree: tree)
+    assert_equal "shop_feature_worktree_#{hash}_development_queue", config.database_name("development", "queue", worktree: tree)
+    assert_equal "shop_feature_worktree_#{hash}_test", config.database_name("test", worktree: tree)
+    assert_equal "shop_#{tree.identity}_development", config.database_name("development", identity: tree.identity)
+
+    long_app = Railtree::Config.new("name" => "a" * 45)
+    assert_equal "#{"a" * 45}_f_#{hash}_development", long_app.database_name("development", worktree: tree)
+  end
 end

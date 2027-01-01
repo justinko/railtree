@@ -71,7 +71,21 @@ module PostgreSQL
   end
 
   def database(suffix, tree = @tree)
-    [ @app, tree&.identity, suffix ].compact.join("_")
+    return [ @app, suffix ].join("_") unless tree
+    if (match = /\A(development|test)(?:_(.+))?\z/.match(suffix))
+      env, rest = match[1], match[2]
+      if env == "test" && rest
+        "#{config.database_name("test", worktree: tree)}_#{rest}"
+      else
+        config.database_name(env, rest, worktree: tree)
+      end
+    else
+      [ @app, tree.identity, suffix ].join("_")
+    end
+  end
+
+  def resource_namespace(tree = @tree, env = "development")
+    Railtree::Target.new(@app, tree&.identity, env).resource_namespace
   end
 
   def names

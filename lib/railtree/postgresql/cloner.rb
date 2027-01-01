@@ -76,7 +76,7 @@ module Railtree
         end
 
         def register_setup
-          @server = Cleaner.new(Railtree.identity, server: @server).register_setup if Railtree.config.database.prune?
+          @server = Cleaner.new(Railtree.identity, server: @server, path: Railtree.current.root).register_setup if Railtree.config.database.prune?
         end
 
         def each_role(roles)

@@ -112,18 +112,22 @@ class GeneratedAppTest < Minitest::Test
     port, route_port, database = JSON.parse(output.lines.last)
     assert_includes setup, "App URL: http://#{Railtree::GitWorktree.new(@linked).service_name("main")}.localhost:#{port}"
     assert_equal port.to_i, route_port
-    identity = Railtree::GitWorktree.new(@linked).identity
-    assert_equal "main_#{identity}_development", database
-    @env["PRIMARY_DATABASE_URL"] = "postgresql:///main_#{identity}_test"
+    tree = Railtree::GitWorktree.new(@linked)
+    identity = tree.identity
+    config = Railtree::Config.load(@linked)
+    dev_db = config.database_name("development", worktree: tree)
+    test_db = config.database_name("test", worktree: tree)
+    assert_equal dev_db, database
+    @env["PRIMARY_DATABASE_URL"] = "postgresql:///#{test_db}"
     output = run_ok(@linked, "bin/worktree", "exec", "runner", <<~'RUBY')
       puts JSON.generate([ActiveRecord::Base.connection.current_database, Rails.env,
         Rails.application.routes.default_url_options.fetch(:port), Railtree.suffixed(:session_id).to_s])
     RUBY
-    assert_equal [ "main_#{identity}_test", "development", route_port, "session_id_#{identity}" ], JSON.parse(output.lines.last)
+    assert_equal [ test_db, "development", route_port, "session_id_#{identity}" ], JSON.parse(output.lines.last)
     allow_native_primary
     output = run_ok(@linked, "bin/rails", "runner", "puts ActiveRecord::Base.connection.current_database")
-    assert_equal "main_#{identity}_test", output.lines.last.strip
-    check_server_overrides("main_#{identity}_test")
+    assert_equal test_db, output.lines.last.strip
+    check_server_overrides(test_db)
     @env.delete("PRIMARY_DATABASE_URL")
     check_server_databases
   end
@@ -203,7 +207,7 @@ class GeneratedAppTest < Minitest::Test
         abort unless config[:host] == "replica.example.test" && !config[:socket]
         abort unless ActiveRecord::Base.configurations.configs_for(env_name: "test").first.configuration_hash[:socket]
       RUBY
-      target = "main_#{Railtree::GitWorktree.new(@linked).identity}_test"
+      target = Railtree::Config.load(@linked).database_name("test", worktree: Railtree::GitWorktree.new(@linked))
       @env["DATABASE_URL"] = "trilogy:///#{target}"
       output = run_ok(@linked, "bin/worktree", "exec", "runner", "puts ActiveRecord::Base.connection.current_database")
       assert_equal target, output.lines.last.strip
@@ -296,11 +300,12 @@ class GeneratedAppTest < Minitest::Test
     end
 
     def check_server_databases
-      identity = Railtree::GitWorktree.new(@linked).identity
+      tree = Railtree::GitWorktree.new(@linked)
+      config = Railtree::Config.load(@linked)
       %w[development test].each do |env|
         @env["RAILS_ENV"] = env
         output = run_ok(@linked, "bin/rails", "runner", 'puts ActiveRecord::Base.connection.current_database')
-        assert_equal "main_#{identity}_#{env}", output.lines.last.strip
+        assert_equal config.database_name(env, worktree: tree), output.lines.last.strip
       end
     end
 

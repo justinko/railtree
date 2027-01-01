@@ -3,7 +3,7 @@ require "active_record/database_configurations"
 module Railtree
   class DatabaseIsolation
     # Rails appends the worker number after it has resolved database.yml.
-    WORKER_SUFFIX_BYTES = "_999999".bytesize
+    WORKER_SUFFIX_BYTES = Config::WORKER_SUFFIX_BYTES
 
     # Extend only this application's configuration in a linked checkout. Rails
     # reads it for both normal boot and database tasks. Leave the YAML untouched.
@@ -62,7 +62,7 @@ module Railtree
           # one. Check the original before replacing it, allowing Railtree.database.
           if environment == "development" && managed_sources.include?(role) && Env.setup_for?(@tree.identity)
             conventional = @config.database_name(environment, role)
-            unless source == conventional || source == @config.database_name(environment, role, identity: @tree.identity)
+            unless source == conventional || source == @config.database_name(environment, role, worktree: @tree)
               raise Error, "Cloning development.#{role} requires the conventional source #{conventional}. Check name in #{Config::FILE}."
             end
           end
@@ -115,24 +115,26 @@ module Railtree
           end
           name
         when "postgresql", "mysql2", "trilogy"
-          identity = @tree.identity
-          standard = @config.database_name(env, identity:)
-          # A replica typically names its writer's database. Give both the same
-          # target even though the replica has a different configuration name.
-          prefix = @config.database_name(env)
-          isolated = if name == standard || name.start_with?("#{standard}_")
-            name
-          elsif name == prefix || name.start_with?("#{prefix}_")
-            name.sub(prefix, standard)
-          elsif name.end_with?("_#{env}")
-            # Insert the worktree identity before the trailing _development/_test suffix
-            # instead of duplicating it.
-            "#{name.delete_suffix("_#{env}")}_#{identity}_#{env}"
-          else
-            "#{name}_#{identity}_#{env}"
-          end
           limit = db["adapter"] == "postgresql" ? 63 : 64
           limit -= WORKER_SUFFIX_BYTES if env == "test"
+          hash = GitWorktree.hash_for(@tree.root)
+          isolated = if name.end_with?("_#{hash}_#{env}") || name.include?("_#{hash}_#{env}_")
+            name
+          else
+            prefix = @config.database_name(env)
+            base, suffix = if name == prefix
+              [ @config.name, env ]
+            elsif name.start_with?("#{prefix}_")
+              [ @config.name, "#{env}_#{name.delete_prefix("#{prefix}_")}" ]
+            elsif name.end_with?("_#{env}")
+              [ name.delete_suffix("_#{env}"), env ]
+            else
+              [ name, env ]
+            end
+            max_slug = limit - base.bytesize - suffix.bytesize - 11
+            token = GitWorktree.database_token_for(@tree.root, max_slug:)
+            "#{base}_#{token}_#{suffix}"
+          end
           if isolated.bytesize > limit
             raise Error, "Worktree database name for #{env}.#{role} exceeds #{limit} bytes. Shorten the base name."
           end

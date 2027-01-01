@@ -83,8 +83,8 @@ module Railtree
               "strategy" => config.database.strategy,
               "prune" => config.database.prune?,
               "conventional_estimates" => {
-                "development" => config.database_name("development", identity: id),
-                "test" => config.database_name("test", identity: id)
+                "development" => config.database_name("development", worktree: (worktree if worktree.linked?)),
+                "test" => config.database_name("test", worktree: (worktree if worktree.linked?))
               }
             }
           else

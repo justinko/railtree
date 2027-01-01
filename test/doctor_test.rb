@@ -38,4 +38,33 @@ class DoctorTest < Minitest::Test
       assert_equal [ true, true, true, false, false, false ], JSON.parse(output.lines.last)
     end
   end
+
+  def test_isolated_database_recognizes_full_slug_names_for_this_checkout_only
+    Dir.mktmpdir("railtree-doctor-db") do |dir|
+      root = File.join(File.realpath(dir), "checkout-redesign")
+      FileUtils.mkdir_p(root)
+      hash = Railtree::GitWorktree.hash_for(root)
+      script = <<~RUBY
+        $LOAD_PATH.unshift #{LIB.inspect}
+        require "railtree/doctor"
+        Db = Data.define(:adapter, :database, :env_name)
+        tree = Railtree::GitWorktree.new(#{root.inspect})
+        Railtree.define_singleton_method(:current) { tree }
+        doctor = Railtree::Doctor.new(#{root.inspect})
+        cases = [
+          Db.new("postgresql", "shop_checkout_redesign_#{hash}_development", "development"),
+          Db.new("postgresql", "shop_checkout_redesign_#{hash}_development_queue", "development"),
+          Db.new("postgresql", "shop_c_#{hash}_test", "test"),
+          Db.new("postgresql", "shop_development", "development"),
+          Db.new("postgresql", "shop_checkout_redesign_00000000_development", "development"),
+          Db.new("postgresql", "shop_checkout_redesign_#{hash}_test", "development")
+        ]
+        puts JSON.generate(cases.map { |db| doctor.send(:isolated_database?, db) })
+      RUBY
+
+      output, status = Open3.capture2e(RbConfig.ruby, "-rjson", "-e", script)
+      assert status.success?, output
+      assert_equal [ true, true, true, false, false, false ], JSON.parse(output.lines.last)
+    end
+  end
 end

@@ -1,4 +1,5 @@
 require "test_helper"
+require "railtree/postgresql/cleaner"
 require "railtree/registry"
 require_relative "support/postgresql"
 
@@ -15,8 +16,9 @@ class PostgreSQLTest < Minitest::Test
     run_ok(@linked, "hook", env: { "PROVISION" => "fail" })
     remove_linked
     run_ok(@main, "prune", env: { "CALLBACK" => "target" })
-    scope = database("development")
-    assert_equal ["setup", "provision #{scope}", "setup", "provision #{scope}", "#{scope} #{scope}"], File.readlines(@events, chomp: true)
+    scope = resource_namespace
+    db = database("development")
+    assert_equal ["setup", "provision #{scope}", "setup", "provision #{scope}", "#{scope} #{db}"], File.readlines(@events, chomp: true)
   end
 
   def test_custom_setup_with_pruning_requires_registration_from_this_run
@@ -847,8 +849,34 @@ class PostgreSQLTest < Minitest::Test
 
     run_ok(@linked, "hook", env: { "CALLBACK" => "target", "PROVISION" => "yes" })
     assert File.exist?(@store.setup_marker_path)
-    scope = database("development")
-    assert_equal [ "before", "before", "#{scope} #{scope}", "setup", "provision #{scope}" ], File.readlines(@events, chomp: true)
+    scope = resource_namespace
+    db = database("development")
+    assert_equal [ "before", "before", "#{scope} #{db}", "setup", "provision #{scope}" ], File.readlines(@events, chomp: true)
+  end
+
+  def test_prunes_deleted_worktrees_with_long_directory_names_and_rejects_mismatched_cleaner_path
+    long_dir = File.join(@directory, "checkout-redesign-experiment")
+    git(@main, "worktree", "add", "--quiet", "--detach", long_dir)
+    write_app(long_dir)
+    long_tree = Railtree::GitWorktree.new(long_dir)
+    dev_db = database("development", long_tree)
+    test_db = database("test", long_tree)
+    assert_includes dev_db, "checkout_redesign"
+    refute_includes dev_db, long_tree.identity
+
+    run_ok(long_dir, "setup")
+    assert_includes names, dev_db
+    assert_includes names, test_db
+
+    git(@main, "worktree", "remove", "--force", long_dir)
+    run_ok(@main, "prune")
+    refute_includes names, dev_db
+    refute_includes names, test_db
+
+    error = assert_raises(Railtree::Error) do
+      Railtree::PostgreSQL::Cleaner.new(long_tree.identity, config, roles: [], path: @linked)
+    end
+    assert_includes error.message, "does not match identity"
   end
 
   private

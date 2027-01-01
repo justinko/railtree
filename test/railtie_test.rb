@@ -35,12 +35,16 @@ class RailtieTest < Minitest::Test
   end
 
   def test_linked_development_isolates_databases_cookies_namespaces_and_urls
-    identity = Railtree::GitWorktree.new(@linked).identity
+    tree = Railtree::GitWorktree.new(@linked)
+    identity = tree.identity
+    config = Railtree::Config.load(@linked)
     result = boot(@linked, "PORTLESS_URL" => "https://review.example.test:8443")
 
-    assert_equal({ "primary" => "app_#{identity}_development", "queue" => "app_#{identity}_development_queue" },
-      result.fetch("development"))
-    assert_equal "app_#{identity}_test", result.fetch("test")
+    assert_equal({
+      "primary" => config.database_name("development", worktree: tree),
+      "queue" => config.database_name("development", "queue", worktree: tree)
+    }, result.fetch("development"))
+    assert_equal config.database_name("test", worktree: tree), result.fetch("test")
     assert_equal "session_id_#{identity}", result.fetch("cookie")
     assert_equal "Symbol", result.fetch("cookie_class")
     assert_equal "app_#{identity}_development:cache", result.fetch("namespace")
@@ -77,22 +81,23 @@ class RailtieTest < Minitest::Test
   end
 
   def test_test_environment_isolates_databases_and_namespaces_without_renaming_cookies
-    identity = Railtree::GitWorktree.new(@linked).identity
+    tree = Railtree::GitWorktree.new(@linked)
+    identity = tree.identity
     result = boot(@linked, "RAILS_ENV" => "test")
 
-    assert_equal "app_#{identity}_test", result.fetch("test")
+    assert_equal Railtree::Config.load(@linked).database_name("test", worktree: tree), result.fetch("test")
     assert_equal "session_id", result.fetch("cookie")
     assert_equal "app_#{identity}_test:cache", result.fetch("namespace")
   end
 
   def test_conflicting_database_urls_fail_without_printing_credentials
-    identity = Railtree::GitWorktree.new(@linked).identity
+    expected = Railtree::Config.load(@linked).database_name("development", worktree: Railtree::GitWorktree.new(@linked))
     [ { "DATABASE_URL" => "sqlite3:shared?password=private-marker" },
       { "QUEUE_DATABASE_URL" => "sqlite3:shared?database_tasks=false" } ].each do |variables|
       output, status = boot_process(@linked, variables)
 
       refute status.success?
-      assert_match(/Worktree database must be app_#{identity}_development/, output)
+      assert_match(/Worktree database must be #{Regexp.escape(expected)}/, output)
       refute_includes output, "private-marker"
     end
   end

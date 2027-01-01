@@ -48,8 +48,14 @@ class CLITest < Minitest::Test
     refute data["database"].key?("development")
     refute data["database"].key?("test")
     %w[development test].each do |env|
-      assert_equal "shop_#{data["identity"]}_#{env}", data.dig("database", "conventional_estimates", env)
+      expected = Railtree::Config.load(@linked).database_name(env, worktree: Railtree::GitWorktree.new(@linked))
+      assert_equal expected, data.dig("database", "conventional_estimates", env)
     end
+
+    File.write(File.join(@linked, "config/railtree.yml"), { "name" => "a" * 45 }.to_yaml)
+    long_out = StringIO.new
+    assert_equal 0, Railtree::CLI.new(@linked, stdout: long_out).run([ "info", "--json" ])
+    assert_includes JSON.parse(long_out.string).dig("database", "conventional_estimates", "development"), "a" * 45
   end
 
   def test_doctor_hides_application_output_returns_status_and_never_marks_the_checkout

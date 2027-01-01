@@ -147,7 +147,7 @@ module Railtree
           verify = -> { verify!(path, entry, live[path], action, allow_unregistered: dry_run) }
           begin
             verify.call
-            yield entry, verify
+            yield entry, verify, path
           rescue StandardError => error
             raise if path == @root
             warn "Could not clean up #{path}: #{error.message}"
