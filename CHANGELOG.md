@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0
+
+- Keep the full sanitized worktree directory name in isolated PostgreSQL and
+  MySQL database names for new checkouts when it fits within the adapter's byte
+  limit (shortening only as needed while keeping `Railtree.identity` compact
+  for hostnames, cookies, and namespaces). Existing checkouts and `database: false`
+  helper calls keep their compact database names across upgrades. Directory-named
+  registries use schema version 2 and check live worktrees and registrations for
+  database collisions before setup or cleanup. Thanks to
+  [Janko Marohnić](https://github.com/janko) for raising
+  [issue #40](https://github.com/justinko/railtree/issues/40).
+- Accept Git worktrees listed with a different case on case-insensitive
+  filesystems by normalizing existing worktree paths in Git's inventory without
+  following symlinks, while preserving missing checkouts listed under another
+  spelling. Thanks to [Janko Marohnić](https://github.com/janko) for
+  [PR #39](https://github.com/justinko/railtree/pull/39).
+
 ## 1.4.0
 
 - Add an optional `setup.before` command array in `config/railtree.yml` to run a
