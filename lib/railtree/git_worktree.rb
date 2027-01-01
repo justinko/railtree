@@ -42,7 +42,7 @@ module Railtree
       unless output.end_with?("\0\0") && records.any? && records.all? { |record| record.first&.start_with?("worktree ") }
         raise Error, "Incomplete Git worktree inventory"
       end
-      records
+      records.each { |record| record[0] = "worktree #{canonical_case(record.first.delete_prefix("worktree "))}" }
     end
 
     def service_name(base_name)
@@ -90,6 +90,19 @@ module Railtree
     end
 
     private
+      # Git keeps the spelling used when a worktree was added. On a case-insensitive
+      # filesystem that can differ from File.realpath. Other differences, such as a
+      # symlink in the checkout path, stay visible to the registry's checks.
+      def canonical_case(path)
+        return path unless File.directory?(path)
+        Pathname(path).ascend { |ancestor| return path if ancestor.symlink? }
+
+        canonical = File.realpath(path)
+        canonical.casecmp?(path) ? canonical : path
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        path
+      end
+
       # Resolve gitdir and commondir directly in Ruby to avoid spawning a git
       # subprocess on every development/test Rails boot.
       def git_paths
